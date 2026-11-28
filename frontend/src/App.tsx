@@ -88,6 +88,7 @@ export function App() {
   const [jobId, setJobId] = useState("")
   const [world, setWorld] = useState(() => stored("world", WORLDS.Docker))
   const [rewind, setRewind] = useState(() => stored("rewind", "yes") === "yes")
+  const [keep, setKeep] = useState(() => stored("keep", "no") === "yes")
   const [acted, setActed] = useState<Reply<Acted> | null>(null)
   const [ran, setRan] = useState<{ job: Job; reply: Reply<Acted> }[]>([])
 
@@ -142,10 +143,13 @@ export function App() {
     return true
   }
 
-  /** Bring memory to exactly the moment an example was written for. */
+  /**
+   * Bring memory to the moment an example was written for. With "keep loaded
+   * memory", never reset: what is already there stays, only missing messages go.
+   */
   async function prepare(after: string) {
     const target = countThrough(after)
-    if (sentRef.current > target && !(await wipe())) return false
+    if (!keep && sentRef.current > target && !(await wipe())) return false
     return replayTo(target)
   }
 
@@ -195,12 +199,12 @@ export function App() {
     })
   }
 
-  /** One /act call. For a practice job, memory and the world are first set to its moment. */
+  /** One /act call. For a practice job, memory is prepared and the world set to match it. */
   async function runJob(text: string, job?: Job): Promise<Reply<Acted> | null> {
     if (job) {
       if (!(await prepare(job.after))) return null
       if (rewind) {
-        const ts = STREAM[countThrough(job.after) - 1].ts
+        const { ts } = STREAM[sentRef.current - 1] // where memory is now
         const r = await send("/world/admin/load", {
           persona_dir: "data/dev/persona_a",
           date: ts.slice(0, 10),
@@ -237,7 +241,8 @@ export function App() {
 
   const actAll = () =>
     run("all", async () => {
-      if (!(await wipe())) return
+      setRan([])
+      if (!keep && !(await wipe())) return
       for (const job of JOBS) {
         if (stop.current) return
         const reply = await runJob(job.request, job)
@@ -248,7 +253,7 @@ export function App() {
 
   const setup = (after: string, verb: string) => {
     const target = countThrough(after)
-    if (sent === target) return verb
+    if (sent === target || (keep && sent > target)) return verb
     return sent < target
       ? `Replay to ${after}, then ${verb.toLowerCase()}`
       : `Reset, replay to ${after}, then ${verb.toLowerCase()}`
@@ -285,7 +290,23 @@ export function App() {
               ? `Now: ${when(now.ts)} IST, after ${now.id}`
               : "Memory: nothing sent from this page"}
           </p>
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex items-center gap-3">
+            <label
+              className="flex cursor-pointer items-center gap-2"
+              title="Ask and Act use what is already in memory: no reset, no reload"
+            >
+              <input
+                type="checkbox"
+                className="size-4 accent-primary"
+                checked={keep}
+                disabled={!!busy}
+                onChange={(e) => {
+                  setKeep(e.target.checked)
+                  store("keep", e.target.checked ? "yes" : "no")
+                }}
+              />
+              Keep loaded memory
+            </label>
             <Button
               variant="outline"
               size="icon"
@@ -610,7 +631,7 @@ export function App() {
                     store("rewind", e.target.checked ? "yes" : "no")
                   }}
                 />
-                For practice jobs, rewind the world to that moment first
+                For practice jobs, set the world to memory’s moment first
                 (discards earlier changes)
               </label>
             </fieldset>
@@ -625,7 +646,9 @@ export function App() {
               <Button variant="outline" disabled={!!busy} onClick={actAll}>
                 {busy === "all"
                   ? `Running… ${ran.length} of ${JOBS.length} done`
-                  : `Reset memory and run all ${JOBS.length} jobs`}
+                  : keep
+                    ? `Run all ${JOBS.length} jobs`
+                    : `Reset memory and run all ${JOBS.length} jobs`}
               </Button>
             </div>
             {(acted || job) && (

@@ -23,7 +23,10 @@ cd frontend && npm install && npm run dev      # open the printed URL
 
 To run the mock world in Docker too, skip the `python3 -m world.server` line, add
 `-f compose.world.yml` to the compose command and pick **Docker world** in the `/act` tab. That tab
-runs one job, or all practice jobs in order.
+runs one job, or all practice jobs in order. Tick **Keep loaded
+memory** to reuse what is already loaded: nothing is reset or sent again, only missing messages are
+added. If memory is past a job's moment, relative dates in the job shift. The page tracks what it
+has sent itself, so reset after wiping the database some other way.
 
 The dev server forwards `/api` to `http://localhost:8000`; set `API_TARGET` to change it. In the
 `/act` tab use `http://host.docker.internal:8802` when the service runs in Docker, or
