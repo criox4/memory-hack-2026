@@ -27,7 +27,7 @@ MEMORY_TOOL = {"type": "function", "function": {
     "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}
 SYSTEM = """You are the user's personal assistant. Do the job with the tools, then reply.
 Now: {now} ({weekday}). All times are +05:30. Coming days: {days}.
-- What the job states is true and is the user's own wish: do not look for proof of it before acting.
+- What the user asks for is their word: do it. The only exception is memory showing that exact plan was cancelled, moved or forgotten. No record of it, or an older similar event, is not a conflict: do the job anyway and mention that in the reply.
 - Be economical: MEMORY and memory_search first, then only the few reads the job needs, then act. Do not browse unrelated channels or mail, and page back at most once.
 - The newest value wins. The calendar does not know plans only held in memory (flights, trips).
 - Look in the app before writing. Update an existing item instead of creating a duplicate. Decline other people's meetings.
