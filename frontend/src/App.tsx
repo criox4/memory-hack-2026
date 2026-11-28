@@ -195,35 +195,30 @@ export function App() {
     })
   }
 
-  /**
-   * Practice jobs run on the whole history: send only what is still missing
-   * (memory is never wiped), then reset the world once to the latest moment.
-   */
-  async function readyForJobs() {
-    const failed = (reply: string, r?: Reply) =>
-      setActed({
-        ok: false,
-        status: r?.status ?? 0,
-        ms: r?.ms ?? 0,
-        body: { reply, ...(r?.body as object) },
-      })
-    if (!(await replayTo(STREAM.length))) {
-      failed("The history did not finish loading, so no job ran. See Send.")
-      return false
+  /** One /act call. For a practice job, memory and the world are first set to its moment. */
+  async function runJob(text: string, job?: Job): Promise<Reply<Acted> | null> {
+    if (job) {
+      if (!(await prepare(job.after))) return null
+      if (rewind) {
+        const ts = STREAM[countThrough(job.after) - 1].ts
+        const r = await send("/world/admin/load", {
+          persona_dir: "data/dev/persona_a",
+          date: ts.slice(0, 10),
+          clock: ts,
+          until: ts,
+        })
+        if (!r.ok) {
+          return {
+            ...r,
+            body: {
+              reply:
+                "The mock world could not be rewound, so the job did not run.",
+              ...(r.body as object),
+            },
+          }
+        }
+      }
     }
-    if (!rewind) return true
-    const { ts } = STREAM[STREAM.length - 1]
-    const r = await send("/world/admin/load", {
-      persona_dir: "data/dev/persona_a",
-      date: ts.slice(0, 10),
-      clock: ts,
-      until: ts,
-    })
-    if (!r.ok) failed("The mock world could not be reset, so no job ran.", r)
-    return r.ok
-  }
-
-  function callAct(text: string) {
     const base = world.replace(/\/+$/, "")
     return call<Acted>("/act", {
       request: text,
@@ -236,19 +231,17 @@ export function App() {
     if (busy || !request.trim()) return
     run("act", async () => {
       setActed(null)
-      if (job && !(await readyForJobs())) return
-      setActed(await callAct(request))
+      setActed(await runJob(request, job))
     })
   }
 
   const actAll = () =>
     run("all", async () => {
-      setActed(null)
-      setRan([])
-      if (!(await readyForJobs())) return
+      if (!(await wipe())) return
       for (const job of JOBS) {
         if (stop.current) return
-        const reply = await callAct(job.request)
+        const reply = await runJob(job.request, job)
+        if (!reply) return
         setRan((done) => [...done, { job, reply }])
       }
     })
@@ -261,7 +254,6 @@ export function App() {
       : `Reset, replay to ${after}, then ${verb.toLowerCase()}`
   }
 
-  const loaded = sent >= STREAM.length
   const replaying =
     busy === "all" ||
     (["replay", "answer", "act"].includes(busy) && sent < STREAM.length)
@@ -618,7 +610,7 @@ export function App() {
                     store("rewind", e.target.checked ? "yes" : "no")
                   }}
                 />
-                For practice jobs, reset the world to the latest moment first
+                For practice jobs, rewind the world to that moment first
                 (discards earlier changes)
               </label>
             </fieldset>
@@ -626,18 +618,14 @@ export function App() {
               <Button disabled={!!busy || !request.trim()} onClick={act}>
                 {busy === "act"
                   ? "Working… (up to 90 s)"
-                  : job && !loaded
-                    ? "Load history, then run"
+                  : job
+                    ? setup(job.after, "Run")
                     : "Run"}
               </Button>
               <Button variant="outline" disabled={!!busy} onClick={actAll}>
                 {busy === "all"
-                  ? loaded
-                    ? `Running… ${ran.length} of ${JOBS.length} done`
-                    : `Loading history… ${sent} of ${STREAM.length}`
-                  : loaded
-                    ? `Run all ${JOBS.length} jobs`
-                    : `Load history, then run all ${JOBS.length} jobs`}
+                  ? `Running… ${ran.length} of ${JOBS.length} done`
+                  : `Reset memory and run all ${JOBS.length} jobs`}
               </Button>
             </div>
             {(acted || job) && (
