@@ -27,6 +27,12 @@ python3 -m harness.run --system http://localhost:8000 --data data/dev/persona_a 
   --judge llm --proxy http://localhost:8787 --out runs/try
 ```
 
+## Test page
+
+A local React page for calling the five endpoints: [frontend/README.md](frontend/README.md). It is not
+part of the service. Its libraries (React, Vite, Tailwind CSS, shadcn, Base UI) are listed in
+`frontend/package.json`.
+
 ## Tests
 
 Model calls are faked; a real PostgreSQL and the local embedding model are used.

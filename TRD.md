@@ -46,6 +46,7 @@ Last updated: 2026-11-28.
 | D20 | Pydantic for type safety (inputs, model output, facts, tool arguments) | Decided | |
 | D21 | All times in IST (`+05:30`). "Now" is the latest message timestamp; epoch for sorting and comparing; `timestamptz` in Postgres; full timestamps with `+05:30` to tools | Decided | Date-only fields stay `YYYY-MM-DD` |
 | D22 | `json-repair` for bad model JSON | Decided | From the failure rules |
+| D23 | Test page in `frontend/`: shadcn preset `b7kBsBkh7b`, Vite template, dev proxy to the service | Decided | Local testing only; `node_modules` kept out of the image |
 
 ## 3. Implementation notes
 
@@ -322,3 +323,4 @@ Known limit: a persona in another time zone would be read wrongly. The practice 
 - 2026-11-28: D15 changed to MCP; agent built and tested.
 - 2026-11-28: first full judged run on persona A scored 94.2 (a-q15 hallucinated); round 3 fixes recorded.
 - 2026-11-28: judged run scored 96.2 (a-act01 sent nothing); round 4 rule added to the agent prompt.
+- 2026-11-28: D23 test page added and checked in a browser.
