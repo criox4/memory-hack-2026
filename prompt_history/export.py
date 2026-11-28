@@ -26,8 +26,23 @@ keys = [v.strip() for v in re.findall(r"^\w*API_KEY=(.{16,})$", env, re.M)]
 PATTERNS = [
     (re.compile(r"sk-(?:or-v1-|ant-|proj-)?[A-Za-z0-9_\-]{20,}"), "[REDACTED_KEY]"),
     (re.compile(r"openrouter\.ai/workspaces/[A-Za-z0-9_\-/]+"), "openrouter.ai/[REDACTED_KEY_PAGE]"),
+    (re.compile(r"org_[A-Za-z0-9]{20,}"), "[REDACTED_ID]"),
+    (re.compile(r'((?:workspace|budget|organization)_id[\\"]*:[\\"]*)[A-Za-z0-9_\-]{20,}'), r"\1[REDACTED_ID]"),
     (re.compile(r"(?<![A-Z0-9-])[0-9A-Z]{5}(?:-[0-9A-Z]{5}){3}(?![A-Z0-9-])"), "[REDACTED_CODE]"),
 ]
+
+
+def other_containers() -> list:
+    """Names of Docker containers that belong to other projects on this machine."""
+    try:
+        out = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True).stdout
+    except OSError:
+        return []
+    ours = ("memory-hack", "jobstest", "memdev")
+    return sorted((n for n in out.split() if not n.startswith(ours)), key=len, reverse=True)
+
+
+OTHERS = other_containers()
 
 
 def scrub(text: str, local_parts: set) -> str:
@@ -35,6 +50,8 @@ def scrub(text: str, local_parts: set) -> str:
         text = text.replace(key, "[REDACTED_KEY]")
     for pattern, new in PATTERNS:
         text = pattern.sub(new, text)
+    for other in OTHERS:
+        text = text.replace(other, "[other-container]")
     text = EMAIL.sub(lambda m: m.group() if m.group() in sample else "[REDACTED_EMAIL]", text)
     for part in sorted(local_parts, key=len, reverse=True):
         found = re.escape(part)
