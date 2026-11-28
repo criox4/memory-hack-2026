@@ -45,6 +45,21 @@ def other_containers() -> list:
 OTHERS = other_containers()
 
 
+def private_repos() -> list:
+    """Names of private GitHub repos, minus ordinary words this project's own files use."""
+    try:
+        out = subprocess.run(["gh", "repo", "list", "--visibility", "private", "--limit", "500",
+                              "--json", "name", "-q", ".[].name"], capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        sys.exit("cannot list private repos (is gh logged in?): do not commit")
+    own = subprocess.run(["git", "grep", "-hI", "", "--", ".", ":!prompt_history", ":!session_logs"],
+                         cwd=ROOT, capture_output=True, text=True, errors="ignore").stdout
+    return [r for r in out.split() if not re.search(rf"\b{re.escape(r)}\b", own, re.I)]
+
+
+PRIVATE = private_repos()
+
+
 def scrub(text: str, local_parts: set) -> str:
     for key in keys:
         text = text.replace(key, "[REDACTED_KEY]")
@@ -52,6 +67,8 @@ def scrub(text: str, local_parts: set) -> str:
         text = pattern.sub(new, text)
     for other in OTHERS:
         text = text.replace(other, "[other-container]")
+    for repo in PRIVATE:
+        text = re.sub(rf"(?:(?<=\\[ntr])|(?<![A-Za-z0-9_])){re.escape(repo)}(?![A-Za-z0-9_])", "[private-repo]", text, flags=re.I)
     text = EMAIL.sub(lambda m: m.group() if m.group() in sample else "[REDACTED_EMAIL]", text)
     for part in sorted(local_parts, key=len, reverse=True):
         found = re.escape(part)
