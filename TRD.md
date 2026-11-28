@@ -269,7 +269,15 @@ names, state after `/reset`.
 - Memory block cap: 600 tokens.
 - Tool choice: code matches job keywords to tool groups. memory_search and the read tools are always included; write tools only for the matched groups.
 
-### Open questions
+### Round 3 fixes (participant, verbatim; these override anything above)
+
+1. We can use model's pasted-text flags apply only to your own chat messages.
+2. (What makes a colleague a participant in your item) The new post @mentions you, they earlier stated the same item, @mention is the strongest signal and needs no outside data.
+3. (When another person's post becomes a fact about you) Only when it's directed at the person, only for some kinds.
+4. In agent.py's system prompt, require that any statement about the user's day name its source: a calendar result or a memory line. A prompt line fixing "the rest of the day is open" is enough.
+5. Before scheduling on a date, always include that date's memory commitments in the MEMORY block, and pull them up even if the search doesn't match. The flight on the 13th should be listed explicitly.
+
+
 
 - "Thresholds" for "I don't know" and a "strong BM25 match" have no values.
 - The name-confidence "points" have no scoring scheme.
@@ -306,3 +314,4 @@ Known limit: a persona in another time zone would be read wrongly. The practice 
 - 2026-11-28: D21 changed to IST (`+05:30`) everywhere.
 - 2026-11-28: round 2 gap answers recorded; reranker off for now; Hawk Eye ready.
 - 2026-11-28: D15 changed to MCP; agent built and tested.
+- 2026-11-28: first full judged run on persona A scored 94.2 (a-q15 hallucinated); round 3 fixes recorded.
