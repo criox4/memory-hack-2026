@@ -38,7 +38,7 @@ Last updated: 2026-11-28.
 | D12 | Reranker in the pipeline | Open | Participant: revisit later |
 | D13 | Keep kNN order, then add the top 3 BM25 hits that kNN missed | Decided | Catches exact tokens such as a locker number |
 | D14 | HNSW index on the embedding column (`halfvec_cosine_ops`) | Decided | Replaces the proposed exact-only search |
-| D15 | Mock-world tools over plain HTTP through one gateway: needed apps only, Pydantic argument checks, write checks, result clipping, trace | Proposed | All 29 schemas are 2,368 tokens per call |
+| D15 | Mock-world tools over MCP (Streamable HTTP, small JSON-RPC client) through one gateway: Pydantic argument checks, write checks, result clipping, trace | Decided | Participant chose MCP over plain HTTP |
 | D16 | 2,000-character chunks with 50-token overlap, embedded one at a time | Decided | Evidence is the best-matching chunk |
 | D17 | Reranker `batch_size=4` | Decided | Same speed as 16, less memory |
 | D18 | One per-request budget object: calls, tokens (8,000 cap with margin) and deadline; timeout from time left; retry rule per endpoint; `max_retries=0` in LangChain | Proposed | Applies the failure rules in one place |
@@ -305,3 +305,4 @@ Known limit: a persona in another time zone would be read wrongly. The practice 
 - 2026-11-28: tool date and time formats tested over MCP.
 - 2026-11-28: D21 changed to IST (`+05:30`) everywhere.
 - 2026-11-28: round 2 gap answers recorded; reranker off for now; Hawk Eye ready.
+- 2026-11-28: D15 changed to MCP; agent built and tested.
