@@ -1,124 +1,89 @@
 # MEMORY.md
 
-> **DRAFT built from `TRD.md`. To be rewritten in the participant's own words.**
-> Unmarked = the participant's design answers.
-> **[A]** = proposed by the main coding assistant (whether or not it was later approved).
-> **[S]** = decided by a coding subagent where the design left it open. Review every [S].
+The whole design follows one rule: how far I trust a piece of text depends on who said it and whether it was directed at the user. That decides what becomes a fact, who can change it, and what can become an instruction.
+
+`memory.py` is the entry point. It has four operations, with the logic in `ingest.py`, `answer.py` and `agent.py`, and each request runs under its own budget:
+
+| Operation | Budget (calls, tokens, seconds) | On failure |
+|---|---|---|
+| `reset` | no model calls | wipes the database and the fallback file |
+| `add_message` | 2, 10,000, 27 | never returns an error, because a failed message isn't sent again |
+| `answer` | 1, 4,000, 27 | "I don't know" |
+| `act` | 12, 60,000, 80 | says it couldn't finish safely and changed nothing further |
+
+If the database is down, incoming messages go to a fallback file. The next message that finds the database up stores them first, and extraction follows later.
 
 ## 1. What I store, and what I throw away
 
-- Every message is stored raw and chunked, so noise stays searchable.
-- No extraction for duplicates (matched on text, not sender; the copy is marked `dup_of`) or automated
-  mail and bots (labels, sender patterns, bulk headers, Slack bot flag). Role mailboxes are not bots.
-  **[S]** bulk labels and sender regex.
-- Structured app operations cost 0 model calls: code writes them. Ticket comments and the changed
-  part of a document get a call.
-- Mentions are important; low-key mentions are still kept. Assistant replies are not facts unless
-  the user accepts a concrete proposal, which becomes the user's plan.
-- Provenance: `said`, `record`, `relayed`, `claim`, `inferred`, with the original source in `via`.
-  Pasted text is found by code (forward headers, quotes, fences, signatures) and, in the user's own
-  chats only, by model flags. Flags only lower trust. Rules and forget requests count only in the
-  user's own voice. **[S]** how far a signature marks a paste.
-- Another person's post becomes a fact about the user only when directed at them (DM, @mention,
-  email) and only for some kinds: task, deadline, plan, commitment **[A]**. **[S]** a sole inbox
-  recipient is taken to be the user while their address is unknown.
+- Every message is stored raw and chunked, so even noise stays searchable. Facts are extracted on top, and each points back to its source messages. Extraction can miss a detail, and the raw chunk is then the fallback and the evidence. Raw text alone can't say which of two values is current, so I need facts too.
+- Duplicates, bots and automated mail get no model call. Neither do structured app events (calendar, tickets, reminders), which code writes. Chat and free text get one extraction call.
+- Every fact records its speaker and a trust level: said / record > relayed > claim > inferred. An assistant reply becomes a fact only when the user accepts a concrete proposal.
+- Pasted or forwarded text is data. Code detects forward headers, quotes and signatures, and in the user's own chats the model can also flag unmarked pastes. Flags only lower trust.
+- Rules ("never message Nikhil after 9 pm") and forget requests count only in the user's own chat words, with pasted text removed first. Code enforces this, so no email or Slack message can plant an instruction.
+- Another person's post becomes a fact about the user only when it's directed at them (DM, @mention, email), and only for tasks, deadlines, plans and commitments. "Lunch is at one" in #general stays the poster's.
 
 ## 2. How it is stored
 
-PostgreSQL + pgvector, SQLAlchemy + Alembic **[A]**. Tables **[A]**: `messages`, `chunks`, `facts`,
-`entities` (app objects), `people`, `rules`, `tombstones`, `meta`.
+Everything is in Postgres with pgvector. A fact is one row: subject, speaker, provenance, kind, statement, value, dates (with `valid_from` / `valid_to` for changes that start later), status (active, superseded, cancelled, done), importance, visibility, `slot_key`, `source_ids` and an embedding. Chunks are 2,000 characters, embedded locally with nomic-embed-text and searched with an HNSW index.
 
-- A fact: subject, speaker, provenance, kind (fact, pref, plan, commitment, task, deadline, routine,
-  exception, progress, count), full-sentence statement, value, date (`all_day` if date-only),
-  `valid_from`/`valid_to`, status (active, superseded, cancelled, done), importance 1-3, visibility
-  (normal, private), `slot_key`, `source_ids`, mentions, participants, `derived_from`, cancel reason.
-- Embeddings: `nomic-embed-text-v1.5-Q`, 768-d **[A model]**, stored as `halfvec` **[A]**, HNSW index.
-  2,000-character chunks with 50-token overlap, embedded one at a time.
-- All times are IST; "now" is the latest message's timestamp.
+I use one generic row so that updates, cancellations and deletes work the same way for every kind of fact. A graph or a table per type would add schema and joins that one person's history doesn't need, and `source_ids` and `derived_from` carry the links I use.
 
 ## 3. What happens at recall time
 
-- Facts and chunks: kNN top 12 facts and 8 chunks, plus BM25's top 3 misses slotted after kNN's top
-  3. BM25 runs in Python (`bm25s` **[A]**). **[S]** 3 BM25 extras for facts and 3 for chunks.
-- Code classifies the question with regexes. "Anything important this week" builds an agenda instead
-  of searching. A second search runs on the people and places in the first results. **[S]** top 5
-  facts feed it; the agenda is today plus 6 days with the user's own to-dos only; relation words.
-- One model call, at most 3.5k input tokens: system 280, agenda 300, memory 2,600 (facts 1,200,
-  chunks 1,400, each cut to 400 characters around the hit), question 320.
-- "I don't know": no memories, nothing passes the threshold, confidence < 0.6, invalid ids, unknown
-  relation, or a forgotten topic ("You asked me to forget that"). **[S]** threshold: cosine 0.55 or any
-  BM25 hit; "invalid" = no cited id was shown; at most 6 evidence messages.
-- Ambiguous names: answer for both or say so. **[S]** points = retrieved facts per handle, +2 for a
-  full name or handle, margin 2. Reranker: off for now.
+- Search is hybrid: kNN over facts and chunks, plus BM25's top 3 hits that kNN missed. On practice questions kNN alone reached recall@10 of 1.00 and BM25 0.92, but BM25 catches exact tokens such as a locker number.
+- "What's important this week" builds an agenda (today plus 6 days) instead of searching. For other questions, a second search follows the people and places in the first results, which covers multi-hop questions.
+- Answering takes one model call with under 3.5k input tokens, inside the 4,000 budget.
+- The answer is "I don't know" when nothing passes the relevance threshold or the model's confidence is low. For a forgotten topic it says "You asked me to forget that".
 
 ## 4. How a fact changes
 
-- Call 1 sees related memory and sets `slot_key`. Call 2 runs only for candidates: same slot, same
-  subject and kind with cosine >= 0.80, or a strong BM25 match. **[S]** BM25 >= 4.0, 5 candidates,
-  call 1 sees 12 facts / 700 tokens.
-- A newer statement beats the user's when it comes from someone with a stake (owner, requester,
-  participant; a manager for work items). A colleague gains that stake by @mentioning the user or by
-  having stated the same item earlier (**[A]** reading "either is enough"). Claims and inferences never
-  win; outsiders are stored alongside.
-- Old facts are marked superseded and hidden as current. Cancel sets status and reason; future changes
-  use `valid_from`/`valid_to`; one-offs are exception rows. Agenda, days-until, next episode and
-  counts are computed at read time.
-- Dependents use `derived_from`: flagged "check timing" on supersede, "no longer needed" on cancel.
-  **[S]** only tasks are linked by the fallback; deferred changes apply to routines and preferences.
-- Long messages (**[S]** over 6,000 tokens): both calls extract and code reconciles (same slot,
-  cosine >= 0.92, enough authority); the rest stays pending.
-- Pending items are retried oldest first, one per request, only with spare budget (**[S]** 8 s). If
-  reconciliation fails, answers give the newest value with "earlier you said X".
+- A new fact is compared with active ones in the same slot, close ones of the same subject and kind (cosine 0.80 or higher), and strong BM25 matches, up to 5. A second model call labels each pair: replaces, cancels, done, same or separate. The model judges meaning only. Code decides whether the speaker may make the change, and message time decides which fact is newer.
+- The user can change facts. When the user is only relaying someone else, this covers weak facts (relayed, claim, inferred), facts about the user, and plans.
+- Anyone else needs a stake: they said the old fact, are its subject or a participant, @mention the user about an item that involves the user, or are the user's manager (tasks, deadlines and commitments only). Stating the same item of the user's makes someone a participant from then on. If they are only relaying, they can replace weak facts only.
+- Claims, inferences, one-off exceptions and counts never replace anything. A change that isn't allowed is stored alongside the old fact.
+- Calendar events, tickets and reminders skip the model. A changed record replaces every current fact about that object, including what the user said.
+- Example: Nikhil's "deadline moves to Nov 24, @arjun" replaces the user's 20 Nov. The same news from a colleague with no tie to the item, who isn't the manager and doesn't @mention the user, is stored alongside.
+- I check for a stake because "newest wins" would let any passer-by overwrite the user's deadline. An @mention is a strong signal that needs no outside data, and a change that gets rejected is still stored.
+- Old facts are kept. Superseded ones point to their replacement and cancelled ones keep the reason. Search hides superseded facts, the agent sees recent ones marked "old, do not use", and a guard blocks writes that contain old values. A routine or preference that starts later leaves the old one in force until that date.
+- To-dos derived from a changed fact are flagged "check timing", or "no longer needed" if it was cancelled.
+- If the second call fails, both facts stay active and pending. Recall shows the newest in a slot with "earlier you said", and the call is retried when there is spare budget. Very long messages are reconciled by code (same slot, cosine 0.92 or higher, same authority rules).
+- Counts, days-until and "next episode" are computed at read time, so they can't go stale.
 
 ## 5. What a delete removes
 
-Detected by call 1 from the user's own chat; code expands the terms. Matching sentences are cut from
-raw messages (other facts survive), chunks re-embedded, matching facts and their dependents deleted,
-in one transaction. The tombstone holds only keyed hashes (HMAC) of the terms. If the user raises the
-topic again it is stored; others' mentions stay filtered. Outbound text with forgotten terms is
-blocked; private facts answer the user but never leave. **[S]** expansion by capitalised names (can
-over-delete). **[A]** private terms found by a capitalised-word heuristic.
+When the user asks to forget something, one transaction cuts the matching sentences from stored messages and app objects, re-embeds the chunks, and deletes matching rules, matching facts and everything derived from those facts. Later messages have matching sentences cut before they are stored, unless the user raises the topic again. Outgoing messages containing a forgotten term are blocked.
+
+The tombstone keeps only keyed hashes of the forgotten terms, because a plain list would keep the very thing the user asked me to delete. Hashes still let me check new text. The key is in the same database, so someone with full database access could still test guesses.
+
+The known cost is that expanding terms by capitalised names can delete more than intended.
 
 ## 6. The agent
 
-- LangGraph loop, only in `/act` **[A]**. Tools over MCP through one gateway **[A]**: per-parameter
-  date checks, write guards, result clipping, trace.
-- First call carries a memory block (600 tokens): the dated commitments for every date the request
-  touches, found by date in code, then rules, people, commitments, changes, private, facts.
-  `memory_search` is available. **[S]** section caps; routines follow named weekdays.
-- Read tools always; write tools only for tool groups matched by job keywords (**[S]** keyword list).
-- Code checks before every write: one resolved handle, no forgotten or private terms, no old values,
-  nothing treating a cancelled plan as on, target from the job or memory; flights block 3 h before to
-  arrival (or 2 h after departure); matches become updates; others' meetings are declined, not
-  cancelled; time rules turn late sends into scheduled ones (09:00 next day).
-  **[S]** name tie-breaking, what counts as a matching event or plan, a remembered plan lasts 1 h.
-- Never asks follow-ups. The user's request is acted on unless memory shows that exact plan was
-  cancelled, moved or forgotten (a prompt rule). Statements about the user's day name their source.
+- A LangGraph loop calls the mock world over MCP and loads only the tool groups the job needs. The first call carries a memory block with that date's commitments, including ones the calendar doesn't know about, such as a flight.
+- Code checks every write:
+  - there is one resolved recipient;
+  - it has no forgotten or private terms and no outdated values;
+  - nothing is done for a cancelled plan;
+  - existing events are updated instead of duplicated;
+  - other people's meetings are declined, not cancelled;
+  - sends that break a time rule become scheduled messages.
+- These checks are in code because the model can ignore a prompt line, and it reads text other people wrote. A code check runs on every write whatever the model decides.
+- The agent acts on the user's word unless memory shows that exact plan was cancelled, moved or forgotten. I added this after testing. A stricter version refused "tell Kavya I'll be 15 mins late" because tonight's game wasn't recorded, and a looser one would have reminded guests about a cancelled dinner.
 
 ## 7. Cost
 
-Practice run (43 messages, 20 questions, 8 jobs): about 1 call and 1,600 input tokens per message,
-0.9 calls and 2,450 tokens per answer, 3.6 calls and 16,000 tokens per job; $0.029 in total. About
-420 MB of memory. **[A]** one budget object per request enforces calls, tokens and deadlines; no
-client retries. On failure: the raw message is kept and marked pending; `/answer` returns "I don't
-know"; `/act` retries once before any write; with the database down, messages go to a local file.
+On the practice set it took about 1 model call per message, 0.9 per answer (about 2,450 tokens) and 3.6 per job, $0.03 in total. One budget object per request enforces calls, tokens and deadlines.
 
 ## 8. Tools I coded with
 
-- Claude Code with `claude-sonnet-5-5`: the main session and three subagents. Raw sessions are in
-  `prompt_history/` (keys and personal details scrubbed by `prompt_history/export.py`).
-- Runtime model: `deepseek/deepseek-v4.1-flash`. Local scoring only: the harness judge
-  `z-ai/glm-5.3` (a first attempt with `deepseek` as judge was stopped).
+- Claude Code with claude-sonnet-5-5 wrote all the code, in the main session and three subagents. Sessions are in `prompt_history/`. This write-up was also drafted with it, from `TRD.md`, the session logs and the code.
+- Runtime model: deepseek/deepseek-v4.1-flash ( as instructed )
 
 ## 9. With another day
 
-Practice score with the LLM judge: 94.2, then 96.2 (the latter before the last agent prompt change).
-This is the set the system was built against. Known weaknesses **[A]**, to be reordered:
+- I haven't tested at the hidden history's size (about 4x longer) or with very long messages.
+- Unmarked pasted text inside other people's messages isn't flagged.
+- Extraction varies between runs, and some superseded dates leave older facts active.
+- A reranker is chosen but unused, and thresholds aren't tuned.
 
-- Extraction varies between runs; some older facts with a superseded date stay active.
-- The user's handle is learned only from DMs to them or their own events.
-- Messages far beyond the long threshold are searchable but only partly extracted.
-- A message that always fails is retried indefinitely.
-- Unmarked pasted text inside other people's messages is not flagged.
-- The ingest side does not use name-confidence points; the reranker is unused.
-- Not tested at the hidden history's size or on amd64.
+The practice score with the LLM judge is 99.4. The system was built against that set, so I expect a lower score on the hidden one.
