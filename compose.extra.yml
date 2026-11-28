@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_PASSWORD: memory
+      POSTGRES_DB: memory
+    healthcheck:
+      # -h forces TCP, so the temporary init server does not count as healthy
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "memory"]
+      interval: 2s
+      retries: 30
+  memory:
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:memory@postgres:5432/memory
