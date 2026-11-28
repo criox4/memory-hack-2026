@@ -48,7 +48,7 @@ N = [0]
 def send(s, *replies, op=None, data=None, user=None, turns=None, source="inbound", ts=None, mid=None):
     N[0] += 1
     mid = mid or f"t{N[0]}"
-    ts = ts or f"2026-11-02T{8 + N[0] % 12:02d}:00:00+05:30"
+    ts = ts or f"2026-11-02T{8 + N[0] // 60:02d}:{N[0] % 60:02d}:00+05:30"  # always later than the last
     SCRIPT.extend(replies)
     if user is not None:
         turns = [{"role": "user", "content": user}]
@@ -182,7 +182,7 @@ def test_authority(s, relation_of_sender, wins):
     send(s, op="add_person", data={"name": "Nia", "slack": "@nia", "relation": relation_of_sender})
     send(s, _deadline(20), user="Deadline is 20th November.")
     send(s, _deadline(24), _verdict(), op="add_message",
-         data={"from": "@nia", "channel": "#t", "text": "deadline moves to 24"})
+         data={"from": "@nia", "to": "@arjun", "text": "deadline moves to 24"})  # a DM, no @mention
     old, new = facts(s)
     assert (old.status == "superseded") is wins and new.status == "active"
 
@@ -303,3 +303,62 @@ def test_claim_span_by_first_and_last_words(s):
              "facts": [fact("The user owes money.", kind="task", quote="Never message Meera")]}
     send(s, reply, user=f"Look at this. {pasted}")
     assert not list(s.scalars(select(Rule))) and facts(s)[0].provenance == "claim" and facts(s)[0].kind == "fact"
+
+
+def _dm(s):
+    """Teaches the system the user's handle the way real data does."""
+    send(s, op="add_message", data={"from": "@zed", "to": "@arjun", "text": "hi"})
+
+
+def test_model_claim_flags_ignored_on_app_messages(s):
+    _dm(s)
+    text = "@arjun the deadline is 24 now."
+    reply = {"claim_spans": [{"from": "the deadline is", "to": "24 now"}],
+             "facts": [fact("The deadline is 24 November.", kind="deadline", subject="user", provenance="claim",
+                            quote="the deadline is 24")]}
+    send(s, reply, op="add_message", data={"from": "@nia", "channel": "#t", "text": text})
+    assert facts(s)[-1].provenance == "said"
+    send(s, reply, op="add_message", data={"from": "@nia", "channel": "#t", "text": f"fyi\n> {text}"})
+    assert facts(s)[-1].provenance == "claim"  # code-detected paste still counts
+    send(s, op="add_message", data={"from": "@nia", "channel": "#t", "text": "x"})
+
+
+def test_mention_makes_the_author_a_participant_but_outsiders_stay_out(s):
+    _dm(s)
+    send(s, _deadline(20), user="Deadline is 20th November.")
+    send(s, _deadline(22), _verdict(), op="add_message",
+         data={"from": "@eve", "to": "@arjun", "text": "I think the deadline is 22"})  # directed, no @mention
+    assert facts(s)[0].status == "active"
+    send(s, _deadline(24), _verdict(), op="add_message",
+         data={"from": "@nia", "channel": "#t", "text": "@arjun the deadline moves to 24"})
+    assert facts(s)[0].status == "superseded" and facts(s)[-1].status == "active"
+
+
+def test_an_earlier_statement_of_the_same_item_makes_a_participant(s):
+    _dm(s)
+    send(s, _deadline(20, "user|migration_due"), user="Deadline is 20th November.")
+    # first statement, drifting slot_key: judged the same item, but it does not vouch for itself
+    send(s, _deadline(21, "user|target_date"), _verdict(), op="add_message",
+         data={"from": "@nia", "to": "@arjun", "text": "target is 21"})
+    assert facts(s)[0].status == "active" and "@nia" in facts(s)[0].participants
+    send(s, _deadline(24, "user|due"), _verdict(), op="add_message",
+         data={"from": "@nia", "to": "@arjun", "text": "it moves to 24"})
+    assert facts(s)[0].status == "superseded"
+
+
+def test_undirected_posts_are_never_about_the_user(s):
+    _dm(s)
+    plan = {"facts": [fact("The user has lunch at one.", kind="plan", subject="user", quote="Lunch is at one.",
+                           participants=["user"])]}
+    send(s, plan, op="add_message", data={"from": "@someone", "channel": "#general", "text": "Lunch is at one."})
+    f = facts(s)[-1]
+    assert f.subject == "@someone" and "user" not in f.participants and "user" not in f.statement.lower()
+    assert "Directed at the user: no" in CALLS[-1][1]
+    send(s, plan, op="add_message", data={"from": "@a", "channel": "#g", "text": "@arjun lunch at one?"})
+    assert facts(s)[-1].subject == "user"
+    send(s, {"facts": [fact("The user likes tea.", kind="pref", subject="user")]},
+         op="add_message", data={"from": "@b", "to": "@arjun", "text": "you like tea"})
+    assert facts(s)[-1].subject == "@b"  # directed, but not a kind that may be about the user
+    send(s, plan, op="add_email", data={"id": "m1", "from": "x@y.in", "to": ["a@y.in"], "subject": "Lunch",
+                                        "body": "Lunch is at two."})
+    assert facts(s)[-1].subject == "user"
