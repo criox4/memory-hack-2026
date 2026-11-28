@@ -1,0 +1,1 @@
+{"agentType":"general-purpose","isBuiltIn":true,"description":"Build retrieval and answering","toolUseId":"toolu_019BRCPvjR5TdYZ1NUF786wN","spawnDepth":1,"requestShape":"background","requestNonInteractive":true,"model":"sonnet","pickedEffortModel":"claude-sonnet-5-5","finished":true}

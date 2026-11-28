@@ -1,0 +1,1 @@
+{"agentType":"general-purpose","isBuiltIn":true,"description":"Build the action agent","toolUseId":"toolu_01Vpd79Lpw157aNJAW2qACtA","spawnDepth":1,"requestShape":"background","requestNonInteractive":true,"model":"sonnet","pickedEffortModel":"claude-sonnet-5-5","finished":true}
