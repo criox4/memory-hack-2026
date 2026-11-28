@@ -13,7 +13,7 @@ import retrieve
 from common import approx_tokens, parse_time
 from embed import embed_doc
 from llm import Budget, LLMError, estimate
-from models import Chunk, Fact, MessageRow, Person
+from models import Chunk, Fact, MessageRow, Person, Rule
 
 NOW = "2026-03-10T12:00:00+05:30"  # a Tuesday
 
@@ -211,3 +211,52 @@ def test_classify_and_window():
     assert answer.date_window("Did I swim on Sunday?", today) == (date(2026, 3, 8),) * 2
     assert answer.date_window("When is my usual Sunday game?", today) == (None, None)
     assert answer.date_window("Am I free on 3 April?", today) == (date(2026, 4, 3),) * 2
+
+
+def test_request_dates():
+    today = date(2026, 3, 10)  # a Tuesday
+    d = lambda *days: [date(2026, 3, x) for x in days]
+    cases = {"Set up a call on Friday the 13th": d(13), "Lunch on Friday?": d(13), "book the 13th": d(13),
+             "Am I free on 13 March or March 15?": d(13, 15), "ping them tonight": d(10),
+             "tomorrow, not today": d(10, 11), "the day after tomorrow": d(12),
+             "block time every weekday next week": d(16, 17, 18, 19, 20, 21, 22), "this weekend": d(14, 15),
+             "Saturday's dinner": d(14), "move it from Thursday to Monday": d(12, 16),
+             "on the 3rd": [date(2026, 4, 3)], "2 Jan": [date(2027, 1, 2)], "say hello": []}
+    for text, want in cases.items():
+        assert retrieve.request_dates(text, today) == want, text
+
+
+def test_block_lists_the_dates_commitments(s):
+    message(s, "m1", "x")
+    at = lambda day, t="18:15": parse_time(f"2026-03-{day}T{t}:00+05:30")
+    fact(s, "m1", "Booked flight QX 410 out of town.", event_at=at(13))
+    fact(s, "m1", "Cancelled brunch.", kind="plan", status="cancelled", event_at=at(13, "11:00"))
+    fact(s, "m1", "Old pottery slot.", kind="plan", status="superseded", event_at=at(13, "12:00"))
+    fact(s, "m1", "Swimming every Friday.", kind="routine")
+    fact(s, "m1", "Yoga on Mondays.", kind="routine")
+    fact(s, "m1", "Skipping the run.", kind="exception", event_at=at(13, "07:00"), all_day=True)
+    fact(s, "m1", "Another day entirely.", kind="plan", event_at=at(20))
+    for i in range(30):  # plenty that matches the words of the request
+        fact(s, "m1", f"Quarterly review meeting notes {i} about setting up the quarterly review meeting.")
+    for i in range(12):
+        fact(s, "m1", f"Decision {i} on the quarterly review was cancelled after discussion.", status="cancelled")
+    block = retrieve.memory_block(s, "Set up a quarterly review meeting on Friday the 13th")
+    dated = block.split("\n")
+    assert dated[0].startswith("ON THE DATES")
+    assert any("Fri 13 Mar at 18:15" in line and "flight QX 410" in line for line in dated[:4])
+    section = block.split("COMMITMENTS:")[0].split("CHANGES:")[0].split("FACTS:")[0]
+    assert "Swimming" in section and "Skipping the run" in section
+    assert not any(x in section for x in ("brunch", "pottery", "Yoga", "Another day"))
+    assert approx_tokens(block) <= 600
+    assert "ON THE DATES" not in retrieve.memory_block(s, "Say hello")
+
+
+def test_dated_section_wins_the_cap(s):
+    message(s, "m1", "x")
+    for i in range(40):
+        fact(s, "m1", f"Plan number {i} " + "with several people at a long venue " * 4, kind="plan",
+             event_at=parse_time(f"2026-03-11T{i % 24:02d}:00:00+05:30"))
+    s.add(Rule(text="Never text after nine.", enforced=False))
+    s.commit()
+    block = retrieve.memory_block(s, "What fits tomorrow?")
+    assert block.startswith("ON THE DATES") and block.count("Wed 11 Mar") > 5 and approx_tokens(block) <= 600

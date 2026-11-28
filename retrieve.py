@@ -22,6 +22,13 @@ SNIPPET = 400
 SLOT_AT = 3  # BM25 extras go in after kNN's top 3
 # UNSPECIFIED: "top 3 BM25 misses" is applied to facts and to chunks separately
 TODO_KINDS = ("task", "commitment", "deadline")
+# what can take up a day; a "fact" counts only when it has a clock time (a booked flight, an appointment)
+DAY_KINDS = ("plan", "commitment", "routine", "exception", "fact")
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_DAY_NAME = rf"(?:{'|'.join(WEEKDAYS)})"
+_MONTH = (r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|"
+          r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
+_NTH = r"(\d{1,2})(?:st|nd|rd|th)"
 WEAK = ("claim", "inferred")
 BLOCK_CAPS = {"RULES": 120, "PEOPLE": 80, "COMMITMENTS": 140, "CHANGES": 90, "PRIVATE": 70}  # UNSPECIFIED: facts get the rest
 
@@ -351,6 +358,104 @@ def agenda(s, max_tokens: int = 300) -> str:
     return agenda_text(s, max_tokens)[0]
 
 
+# ---- the dates a job is about ----
+
+def request_dates(text: str, today: date) -> list[date]:
+    """Every date the text names or implies, looking forward from today."""
+    # UNSPECIFIED: which phrases name a date; "next Friday" is the coming one; a week runs Monday to Sunday
+    q, found = text.lower(), set()
+
+    def take(pattern: str, to_date):
+        nonlocal q
+        for m in re.finditer(pattern, q):
+            try:
+                found.update(to_date(m))
+            except ValueError:  # 31 June and the like
+                pass
+        q = re.sub(pattern, " ", q)
+
+    def on(month: int, day: str):
+        d = date(today.year, month, int(day))
+        return [d if d >= today else d.replace(year=today.year + 1)]
+
+    def nth(m):
+        month_start = today.replace(day=1)
+        if int(m[1]) < today.day:
+            month_start = (month_start + timedelta(32)).replace(day=1)
+        return [month_start.replace(day=int(m[1]))]
+
+    def month_no(name: str) -> int:
+        return "jan feb mar apr may jun jul aug sep oct nov dec".split().index(name[:3]) + 1
+
+    lead = rf"(?:\b{_DAY_NAME},?\s+)?"
+    take(rf"{lead}\b(\d{{4}}-\d\d-\d\d)\b", lambda m: [date.fromisoformat(m[1])])
+    take(rf"{lead}\b(\d{{1,2}})(?:st|nd|rd|th)?(?:\s+of)?\s+{_MONTH}\b", lambda m: on(month_no(m[2]), m[1]))
+    take(rf"{lead}\b{_MONTH}\s+(\d{{1,2}})(?:st|nd|rd|th)?\b", lambda m: on(month_no(m[1]), m[2]))
+    take(rf"(?:\b{_DAY_NAME},?\s+(?:the\s+)?|\b(?:the|on)\s+){_NTH}\b", nth)
+    take(r"\bday after tomorrow\b", lambda m: [today + timedelta(2)])
+    take(r"\btomorrow\b", lambda m: [today + timedelta(1)])
+    take(r"\b(today|tonight|this (morning|afternoon|evening))\b", lambda m: [today])
+    monday = today - timedelta(today.weekday())
+    take(r"\bnext weekend\b", lambda m: [monday + timedelta(12), monday + timedelta(13)])
+    take(r"\bweekend\b", lambda m: [d for d in (monday + timedelta(5), monday + timedelta(6)) if d >= today])
+    whole_week = bool(re.search(r"\b(next|this) week\b", q))
+    take(r"\bnext week\b", lambda m: [monday + timedelta(7 + i) for i in range(7)])
+    take(r"\bthis week\b", lambda m: [monday + timedelta(i) for i in range(today.weekday(), 7)])
+    if not whole_week:  # "Tuesday next week" is already covered by the week
+        take(rf"\b({_DAY_NAME})s?\b",
+             lambda m: [today + timedelta((WEEKDAYS.index(m[1]) - today.weekday()) % 7)])
+    return sorted(found)
+
+
+def _falls_on(f, d: date) -> bool:
+    if (f.valid_from and d < f.valid_from) or (f.valid_to and d > f.valid_to):
+        return False
+    at = f.event_at.astimezone(IST).date() if f.event_at else None
+    if f.kind == "routine":
+        # UNSPECIFIED: a routine recurs on the days its statement names (a weekday followed by a date is
+        # not a repeat); with no days named it is on its own date, or every day if it has none
+        text = re.sub(rf"\b{_DAY_NAME},?\s+\d[\d-]*", " ", f.statement.lower())
+        days = {i for i, name in enumerate(WEEKDAYS) if re.search(rf"\b{name}s?\b", text)}
+        days |= set(range(5)) if re.search(r"\bweekdays?\b", text) else set()
+        days |= {5, 6} if re.search(r"\bweekends?\b", text) else set()
+        days |= set(range(7)) if re.search(r"\b(daily|every ?day)\b", text) else set()
+        return d.weekday() in days if days else at in (None, d)
+    if f.kind == "exception" and not at:
+        return bool(f.valid_from or f.valid_to)
+    return at == d
+
+
+def day_items(s, dates: list[date]) -> list[tuple[str, list[str]]]:
+    """Everything active in memory on those dates, found by date, one line each. One-offs before routines."""
+    if not dates:
+        return []
+    facts = s.scalars(select(Fact).where(
+        Fact.status == "active", Fact.kind.in_(DAY_KINDS),
+        or_(Fact.flag.is_(None), Fact.flag != "no longer needed"),
+        or_(Fact.kind != "fact", Fact.event_at.is_not(None) & Fact.all_day.is_(False)))
+        .order_by(Fact.said_epoch.desc(), Fact.id.desc())).all()
+    rows = []
+    for f, notes in resolve(s, [f for f in facts if any(_falls_on(f, d) for d in dates)]):
+        days = [d for d in dates if _falls_on(f, d)]
+        if not days:  # a newer pending value moved it elsewhere
+            continue
+        at = f.event_at.astimezone(IST) if f.event_at and not f.all_day else None
+        when = ", ".join(f"{d:%a} {d.day} {d:%b}" for d in days) + (f" at {at:%H:%M}" if at else "")
+        tags = [f.kind] + [t for t, yes in (("unverified claim", f.provenance in WEAK),
+                                            ("private", f.visibility == "private")) if yes]
+        line = f"- {_ids(f.source_ids)} {when} ({', '.join(tags)}): {clip_tokens(f.statement, 60)}"
+        rows.append(((f.kind == "routine", -f.importance, days[0], f"{at:%H:%M}" if at else ""),
+                     line + "".join(f" | {n}" for n in notes), f.source_ids))
+    covered = {f.entity_id for f in facts}
+    for e in s.scalars(select(Entity).where(Entity.type == "event", Entity.status == "active",
+                                            Entity.start_at.is_not(None))):
+        at = e.start_at.astimezone(IST)
+        if e.id not in covered and at.date() in dates:
+            rows.append(((False, -2, at.date(), f"{at:%H:%M}"), f"- {_ids(e.source_ids)} {at:%a} {at.day} {at:%b} at "
+                         f"{at:%H:%M} (event): {e.title}", e.source_ids))
+    return [(line, ids) for _, line, ids in sorted(rows, key=lambda r: r[0])]
+
+
 # ---- for the agent ----
 
 def memory_search(s, query: str, max_tokens: int = 600) -> str:
@@ -362,7 +467,8 @@ def memory_search(s, query: str, max_tokens: int = 600) -> str:
 
 
 def memory_block(s, request: str, max_tokens: int = 600) -> str:
-    """Rules, people, commitments, changes, private and facts, for the agent's first call."""
+    """The dates in the request first, then rules, people, commitments, changes, private and facts,
+    for the agent's first call."""
     now = db.now(s)
     today = now.date() if now else None
     results = multi_hop(s, request, search(s, request))
@@ -395,8 +501,13 @@ def memory_block(s, request: str, max_tokens: int = 600) -> str:
     titles = {"PRIVATE": "PRIVATE (never put in anything sent to others)"}
     scale = min(1, max_tokens / 600)
     out, used = [], 0
+    # the dates the job is about come first and may use the whole cap
+    on_dates, _ = fit(s, day_items(s, request_dates(request, today) if today else []), max_tokens - 24)
+    if on_dates:
+        out += ["ON THE DATES IN THIS REQUEST (check before scheduling):", *on_dates]
+        used = sum(approx_tokens(x) + 1 for x in out)
     for name, items in sections.items():
-        lines, _ = fit(s, items, int(BLOCK_CAPS[name] * scale))
+        lines, _ = fit(s, items, min(int(BLOCK_CAPS[name] * scale), max_tokens - used - 8))
         if lines:
             out += [titles.get(name, name) + ":", *lines]
             used += sum(approx_tokens(x) + 1 for x in out[-len(lines) - 1:])
