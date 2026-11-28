@@ -2,16 +2,7 @@
 
 The whole design follows one rule: how far I trust a piece of text depends on who said it and whether it was directed at the user. That decides what becomes a fact, who can change it, and what can become an instruction.
 
-`memory.py` is the entry point. It has four operations, with the logic in `ingest.py`, `answer.py` and `agent.py`, and each request runs under its own budget:
-
-| Operation | Budget (calls, tokens, seconds) | On failure |
-|---|---|---|
-| `reset` | no model calls | wipes the database and the fallback file |
-| `add_message` | 2, 10,000, 27 | never returns an error, because a failed message isn't sent again |
-| `answer` | 1, 4,000, 27 | "I don't know" |
-| `act` | 12, 60,000, 80 | says it couldn't finish safely and changed nothing further |
-
-If the database is down, incoming messages go to a fallback file. The next message that finds the database up stores them first, and extraction follows later.
+`memory.py` is the entry point, with the logic in `ingest.py`, `answer.py` and `agent.py`. Each request has its own budget (model calls, input tokens, seconds): message 2 / 10,000 / 27, answer 1 / 4,000 / 27, act 12 / 60,000 / 80. A failed message never returns an error, because it isn't sent again; a failed answer is "I don't know"; a failed job says it changed nothing further. If the database is down, messages go to a fallback file, are stored by the next message that finds the database up, and are extracted later.
 
 ## 1. What I store, and what I throw away
 
@@ -24,16 +15,16 @@ If the database is down, incoming messages go to a fallback file. The next messa
 
 ## 2. How it is stored
 
-Everything is in Postgres with pgvector. A fact is one row: subject, speaker, provenance, kind, statement, value, dates (with `valid_from` / `valid_to` for changes that start later), status (active, superseded, cancelled, done), importance, visibility, `slot_key`, `source_ids` and an embedding. Chunks are 2,000 characters, embedded locally with nomic-embed-text and searched with an HNSW index.
+Everything is in Postgres with pgvector, in these tables: `messages` (raw, with processing status), `chunks`, `facts`, `entities` (latest state of each event, ticket, email, document or reminder), `people`, `rules` (standing instructions), `tombstones` (forgotten terms) and `meta` (current time, the user's handles, the hash key). A fact is one row: subject, speaker, provenance, kind, statement, value, dates (with `valid_from` / `valid_to` for changes that start later), status (active, superseded, cancelled, done), importance, visibility, `slot_key`, `source_ids` and an embedding. Chunks are up to 2,000 characters. Facts and chunks are embedded locally with nomic-embed-text and each has an HNSW index; BM25 is built in memory at query time.
 
 I use one generic row so that updates, cancellations and deletes work the same way for every kind of fact. A graph or a table per type would add schema and joins that one person's history doesn't need, and `source_ids` and `derived_from` carry the links I use.
 
 ## 3. What happens at recall time
 
-- Search is hybrid: kNN over facts and chunks, plus BM25's top 3 hits that kNN missed. On practice questions kNN alone reached recall@10 of 1.00 and BM25 0.92, but BM25 catches exact tokens such as a locker number.
+- Search is hybrid: kNN over facts and chunks, plus BM25's top 3 hits that kNN missed. kNN alone found more on practice questions (recall@10 1.00 against 0.92), but BM25 catches exact tokens such as a locker number.
 - "What's important this week" builds an agenda (today plus 6 days) instead of searching. For other questions, a second search follows the people and places in the first results, which covers multi-hop questions.
 - Answering takes one model call with under 3.5k input tokens, inside the 4,000 budget.
-- The answer is "I don't know" when nothing passes the relevance threshold or the model's confidence is low. For a forgotten topic it says "You asked me to forget that".
+- The answer is "I don't know" when nothing passes the relevance threshold or the model's confidence is low. For a forgotten topic it says "You asked me to forget that". A fact the user asked to keep secret is marked private: it can be told to the user but not sent to others.
 
 ## 4. How a fact changes
 
@@ -41,8 +32,8 @@ I use one generic row so that updates, cancellations and deletes work the same w
 - The user can change facts. When the user is only relaying someone else, this covers weak facts (relayed, claim, inferred), facts about the user, and plans.
 - Anyone else needs a stake: they said the old fact, are its subject or a participant, @mention the user about an item that involves the user, or are the user's manager (tasks, deadlines and commitments only). Stating the same item of the user's makes someone a participant from then on. If they are only relaying, they can replace weak facts only.
 - Claims, inferences, one-off exceptions and counts never replace anything. A change that isn't allowed is stored alongside the old fact.
-- Calendar events, tickets and reminders skip the model. A changed record replaces every current fact about that object, including what the user said.
-- Example: Nikhil's "deadline moves to Nov 24, @arjun" replaces the user's 20 Nov. The same news from a colleague with no tie to the item, who isn't the manager and doesn't @mention the user, is stored alongside.
+- Calendar events, ticket fields and reminders skip the model. A changed record replaces the current facts in that object's record slot, including a user statement that took over that slot; facts in other slots, such as one from a ticket comment, stay.
+- Example: Nikhil's "deadline moves to Nov 24, @arjun" replaces the user's 20 Nov. From a colleague with no stake and no @mention, it is stored alongside.
 - I check for a stake because "newest wins" would let any passer-by overwrite the user's deadline. An @mention is a strong signal that needs no outside data, and a change that gets rejected is still stored.
 - Old facts are kept. Superseded ones point to their replacement and cancelled ones keep the reason. Search hides superseded facts, the agent sees recent ones marked "old, do not use", and a guard blocks writes that contain old values. A routine or preference that starts later leaves the old one in force until that date.
 - To-dos derived from a changed fact are flagged "check timing", or "no longer needed" if it was cancelled.
@@ -51,28 +42,29 @@ I use one generic row so that updates, cancellations and deletes work the same w
 
 ## 5. What a delete removes
 
-When the user asks to forget something, one transaction cuts the matching sentences from stored messages and app objects, re-embeds the chunks, and deletes matching rules, matching facts and everything derived from those facts. Later messages have matching sentences cut before they are stored, unless the user raises the topic again. Outgoing messages containing a forgotten term are blocked.
+When the user asks to forget something, a fact or sentence matches if it contains all the stemmed words of a topic (up to three words). Capitalised names found in the matching facts (not people or dates) are added as further terms. One transaction then cuts matching sentences from stored messages and app objects, re-embeds the chunks, and deletes matching rules, matching facts and everything derived from those facts. Later messages have matching sentences cut before they are stored, unless the user raises the topic again. Outgoing messages containing a forgotten term are blocked. People records and each message's ID, time and sender remain.
 
 The tombstone keeps only keyed hashes of the forgotten terms, because a plain list would keep the very thing the user asked me to delete. Hashes still let me check new text. The key is in the same database, so someone with full database access could still test guesses.
 
-The known cost is that expanding terms by capitalised names can delete more than intended.
+The known cost is that adding capitalised names can delete more than intended.
 
 ## 6. The agent
 
-- A LangGraph loop calls the mock world over MCP and loads only the tool groups the job needs. The first call carries a memory block with that date's commitments, including ones the calendar doesn't know about, such as a flight.
+- A LangGraph loop calls the mock world over MCP and offers write tools only for the apps the job needs. The first call carries a memory block with that date's commitments, including ones the calendar doesn't know about, such as a flight.
 - Code checks every write:
   - there is one resolved recipient;
   - it has no forgotten or private terms and no outdated values;
   - nothing is done for a cancelled plan;
   - existing events are updated instead of duplicated;
   - other people's meetings are declined, not cancelled;
-  - sends that break a time rule become scheduled messages.
+  - a calendar booking over a flight (from 3 h before departure), an appointment or a meeting with others is rejected, including flights and appointments known only from memory;
+  - a send that breaks a time rule is scheduled instead (Slack) or becomes a reminder (email). Only rules with a person and a time are enforced; others are kept as text.
 - These checks are in code because the model can ignore a prompt line, and it reads text other people wrote. A code check runs on every write whatever the model decides.
 - The agent acts on the user's word unless memory shows that exact plan was cancelled, moved or forgotten. I added this after testing. A stricter version refused "tell Kavya I'll be 15 mins late" because tonight's game wasn't recorded, and a looser one would have reminded guests about a cancelled dinner.
 
 ## 7. Cost
 
-On the practice set it took about 1 model call per message, 0.9 per answer (about 2,450 tokens) and 3.6 per job, $0.03 in total. One budget object per request enforces calls, tokens and deadlines.
+On the practice set it took about 1 model call per message, 0.9 per answer (about 2,400 tokens) and 4.5 per job, $0.03 in total. One budget object per request enforces calls, tokens and deadlines.
 
 ## 8. Tools I coded with
 
