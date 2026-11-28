@@ -279,6 +279,12 @@ names, state after `/reset`.
 
 
 
+### Round 4 (participant, verbatim)
+
+- If I ask for something, go by what I say unless memory shows that exact plan got cancelled, moved or forgotten. No record of it, or an older similar event, doesn't count as a conflict, just do it and mention it in the reply.
+
+### Open questions
+
 - "Thresholds" for "I don't know" and a "strong BM25 match" have no values.
 - The name-confidence "points" have no scoring scheme.
 - D15 and D18 are not explicitly approved.
@@ -315,3 +321,4 @@ Known limit: a persona in another time zone would be read wrongly. The practice 
 - 2026-11-28: round 2 gap answers recorded; reranker off for now; Hawk Eye ready.
 - 2026-11-28: D15 changed to MCP; agent built and tested.
 - 2026-11-28: first full judged run on persona A scored 94.2 (a-q15 hallucinated); round 3 fixes recorded.
+- 2026-11-28: judged run scored 96.2 (a-act01 sent nothing); round 4 rule added to the agent prompt.
