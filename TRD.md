@@ -37,11 +37,12 @@ Last updated: 2026-11-28.
 | D11 | Local reranker `Xenova/ms-marco-MiniLM-L-6-v2` | Proposed | Participant asked for a fast local reranker |
 | D12 | Whether the reranker is in the pipeline | Open | No clear gain yet (section 4) |
 | D13 | How kNN and BM25 results are combined | Open | |
-| D14 | Exact vector search, no ANN index | Proposed | 3 ms at 5,000 rows |
+| D14 | HNSW index on the embedding column (`halfvec_cosine_ops`) | Decided | Replaces the proposed exact-only search |
 | D15 | Mock-world tools over plain HTTP, no MCP adapter | Proposed | Schemas go straight into `bind_tools` |
 | D16 | Embed at most ~500 tokens per input, one input at a time | Proposed | Memory and consistency (section 5) |
 | D17 | Reranker `batch_size=4` | Proposed | Same speed as 16, less memory |
 | D18 | LLM client: `max_retries=0`, ~20 s timeout, token guard before each call | Proposed | Protects the call and token budgets |
+| D19 | HNSW `m=16`, `ef_construction=64` (defaults); `hnsw.iterative_scan=relaxed_order`, re-sort by distance | Proposed | Filtered searches lose results without it (section 5) |
 
 ## 3. Implementation notes
 
@@ -52,6 +53,11 @@ Last updated: 2026-11-28.
   `depends_on` with a `pg_isready -h 127.0.0.1` healthcheck, no published database port.
 - `build.sh` downloads both models into `/opt/models`; load them with `local_files_only=True`.
 - nomic needs the prefixes `search_document: ` (storing) and `search_query: ` (searching).
+- Index, in the model's `__table_args__`: `Index(name, embedding, postgresql_using="hnsw",
+  postgresql_with={"m": 16, "ef_construction": 64},
+  postgresql_ops={"embedding": "halfvec_cosine_ops"})`. Order by `cosine_distance` so it can be used.
+- `hnsw.ef_search` (default 40) limits how many rows an index scan returns without iterative
+  scanning; raise it if a query asks for more.
 - The first migration runs `CREATE EXTENSION IF NOT EXISTS vector`; add
   `import pgvector.sqlalchemy` to `script.py.mako`.
 - Startup runs `alembic upgrade head`; `/reset` truncates the tables.
@@ -105,6 +111,26 @@ Findings:
 Not tested: LLM calls and token budgets (nothing built yet), the full service end to end,
 amd64, the evaluation machine, and concurrent requests. The test scripts are not committed.
 
+### HNSW check
+
+pgvector 0.8.7, clustered synthetic vectors, 30 queries, `LIMIT 40`. The filter matches 10% of
+rows, like excluding most records by status. Index scans were forced for the HNSW rows.
+
+| Rows | Planner picks HNSW | Exact | HNSW | Recall@40 |
+|---|---|---|---|---|
+| 200 | no | 0.2 ms | 0.2 ms | 1.00 |
+| 1,000 | no | 0.4 ms | 0.4 ms | 1.00 |
+| 5,000 | yes | 1.7 ms | 0.3 ms | 1.00 |
+
+| Filtered search at 5,000 rows | Returned of 40 | Recall | Time |
+|---|---|---|---|
+| `iterative_scan=off` (default) | 4.2 | 0.11 | 0.3 ms |
+| `strict_order` | 40 | 0.88 | 1.6 ms |
+| `relaxed_order` | 40 | 0.95 | 1.4 ms |
+
+Insert cost with the index was about 2 ms per row. Synthetic vectors only show behaviour;
+recall on real embeddings was not measured.
+
 ## 6. Memory design (Open, participant to write)
 
 1. What is stored or skipped, and how many model calls each message gets.
@@ -118,3 +144,4 @@ amd64, the evaluation machine, and concurrent requests. The test scripts are not
 ## 7. Change log
 
 - 2026-11-28: created with D1 to D18, retrieval comparison and first performance test.
+- 2026-11-28: D14 changed to HNSW; D19 added; HNSW check.
