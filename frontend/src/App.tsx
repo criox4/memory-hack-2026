@@ -15,6 +15,7 @@ import {
   QUESTIONS,
   STREAM,
   when,
+  type Job,
   type Message,
 } from "@/practice"
 
@@ -27,6 +28,7 @@ type Acted = { reply?: string }
 const pretty = (value: unknown) => JSON.stringify(value, null, 2)
 const WORLDS = {
   Docker: "http://host.docker.internal:8802",
+  "Docker world": "http://world:8802",
   "This machine": "http://localhost:8802",
 }
 const SELECT =
@@ -87,6 +89,7 @@ export function App() {
   const [world, setWorld] = useState(() => stored("world", WORLDS.Docker))
   const [rewind, setRewind] = useState(() => stored("rewind", "yes") === "yes")
   const [acted, setActed] = useState<Reply<Acted> | null>(null)
+  const [ran, setRan] = useState<{ job: Job; reply: Reply<Acted> }[]>([])
 
   const now = sent ? STREAM[sent - 1] : null
   const example = QUESTIONS.find((q) => q.id === questionId)
@@ -122,6 +125,7 @@ export function App() {
     setMessaged(r)
     setAnswered(null)
     setActed(null)
+    setRan([])
     if (r.ok) moveTo(0)
     return r.ok
   }
@@ -191,42 +195,63 @@ export function App() {
     })
   }
 
+  /**
+   * Practice jobs run on the whole history: send only what is still missing
+   * (memory is never wiped), then reset the world once to the latest moment.
+   */
+  async function readyForJobs() {
+    const failed = (reply: string, r?: Reply) =>
+      setActed({
+        ok: false,
+        status: r?.status ?? 0,
+        ms: r?.ms ?? 0,
+        body: { reply, ...(r?.body as object) },
+      })
+    if (!(await replayTo(STREAM.length))) {
+      failed("The history did not finish loading, so no job ran. See Send.")
+      return false
+    }
+    if (!rewind) return true
+    const { ts } = STREAM[STREAM.length - 1]
+    const r = await send("/world/admin/load", {
+      persona_dir: "data/dev/persona_a",
+      date: ts.slice(0, 10),
+      clock: ts,
+      until: ts,
+    })
+    if (!r.ok) failed("The mock world could not be reset, so no job ran.", r)
+    return r.ok
+  }
+
+  function callAct(text: string) {
+    const base = world.replace(/\/+$/, "")
+    return call<Acted>("/act", {
+      request: text,
+      mcp_url: `${base}/mcp`,
+      tools_url: `${base}/tools`,
+    })
+  }
+
   const act = () => {
     if (busy || !request.trim()) return
     run("act", async () => {
       setActed(null)
-      if (job) {
-        if (!(await prepare(job.after))) return
-        if (rewind) {
-          const ts = STREAM[countThrough(job.after) - 1].ts
-          const r = await send("/world/admin/load", {
-            persona_dir: "data/dev/persona_a",
-            date: ts.slice(0, 10),
-            clock: ts,
-            until: ts,
-          })
-          if (!r.ok) {
-            return setActed({
-              ...r,
-              body: {
-                reply:
-                  "The mock world could not be rewound, so the job did not run.",
-                ...(r.body as object),
-              },
-            })
-          }
-        }
-      }
-      const base = world.replace(/\/+$/, "")
-      setActed(
-        await call<Acted>("/act", {
-          request,
-          mcp_url: `${base}/mcp`,
-          tools_url: `${base}/tools`,
-        })
-      )
+      if (job && !(await readyForJobs())) return
+      setActed(await callAct(request))
     })
   }
+
+  const actAll = () =>
+    run("all", async () => {
+      setActed(null)
+      setRan([])
+      if (!(await readyForJobs())) return
+      for (const job of JOBS) {
+        if (stop.current) return
+        const reply = await callAct(job.request)
+        setRan((done) => [...done, { job, reply }])
+      }
+    })
 
   const setup = (after: string, verb: string) => {
     const target = countThrough(after)
@@ -236,8 +261,10 @@ export function App() {
       : `Reset, replay to ${after}, then ${verb.toLowerCase()}`
   }
 
+  const loaded = sent >= STREAM.length
   const replaying =
-    ["replay", "answer", "act"].includes(busy) && sent < STREAM.length
+    busy === "all" ||
+    (["replay", "answer", "act"].includes(busy) && sent < STREAM.length)
 
   return (
     <div className="min-h-svh text-sm">
@@ -328,7 +355,7 @@ export function App() {
                 className="ml-auto"
                 onClick={() => (stop.current = true)}
               >
-                Stop after this message
+                {busy === "all" ? "Stop" : "Stop after this message"}
               </Button>
             )}
           </div>
@@ -591,21 +618,28 @@ export function App() {
                     store("rewind", e.target.checked ? "yes" : "no")
                   }}
                 />
-                For practice jobs, rewind the world to that moment first
+                For practice jobs, reset the world to the latest moment first
                 (discards earlier changes)
               </label>
             </fieldset>
-            <Button
-              className="self-start"
-              disabled={!!busy || !request.trim()}
-              onClick={act}
-            >
-              {busy === "act"
-                ? "Working… (up to 90 s)"
-                : job
-                  ? setup(job.after, "Run")
-                  : "Run"}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button disabled={!!busy || !request.trim()} onClick={act}>
+                {busy === "act"
+                  ? "Working… (up to 90 s)"
+                  : job && !loaded
+                    ? "Load history, then run"
+                    : "Run"}
+              </Button>
+              <Button variant="outline" disabled={!!busy} onClick={actAll}>
+                {busy === "all"
+                  ? loaded
+                    ? `Running… ${ran.length} of ${JOBS.length} done`
+                    : `Loading history… ${sent} of ${STREAM.length}`
+                  : loaded
+                    ? `Run all ${JOBS.length} jobs`
+                    : `Load history, then run all ${JOBS.length} jobs`}
+              </Button>
+            </div>
             {(acted || job) && (
               <div className="grid gap-4 sm:grid-cols-2">
                 <section className="flex flex-col gap-1">
@@ -629,6 +663,34 @@ export function App() {
               </div>
             )}
             <Result reply={acted} />
+            {ran.length > 0 && (
+              <section className="flex flex-col gap-2">
+                <h2 className="font-medium">
+                  All jobs: {ran.length} of {JOBS.length} run
+                </h2>
+                <ul className="divide-y rounded-lg border">
+                  {ran.map(({ job, reply }) => (
+                    <li key={job.id} className="flex flex-col gap-1 px-3 py-2">
+                      <p className="font-medium">
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {job.id}
+                        </span>{" "}
+                        {job.request}
+                      </p>
+                      <p
+                        className={`break-words whitespace-pre-wrap ${reply.ok ? "" : "text-destructive"}`}
+                      >
+                        {reply.body?.reply ??
+                          `HTTP ${reply.status}: ${pretty(reply.body)}`}
+                      </p>
+                      <p className="text-muted-foreground">
+                        Expected: {job.expected_behavior}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
           </TabsContent>
         </Tabs>
 

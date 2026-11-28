@@ -21,6 +21,12 @@ cd frontend && npm install && npm run dev      # open the printed URL
 - The history count is kept by this browser; the service cannot report it. After a service
   restart, use **Reset memory**.
 
+To run the mock world in Docker too, skip the `python3 -m world.server` line, add
+`-f compose.world.yml` to the compose command and pick **Docker world** in the `/act` tab. That tab
+runs one job, or all of them one by one. Practice jobs run after the whole history is
+loaded, so a job written for an earlier moment can behave differently from its expected text;
+`./run_jobs.sh` scores each job at its own moment.
+
 The dev server forwards `/api` to `http://localhost:8000`; set `API_TARGET` to change it. In the
 `/act` tab use `http://host.docker.internal:8802` when the service runs in Docker, or
 `http://localhost:8802` when it runs on your machine.

@@ -27,6 +27,16 @@ python3 -m harness.run --system http://localhost:8000 --data data/dev/persona_a 
   --judge llm --proxy http://localhost:8787 --out runs/try
 ```
 
+Or run everything in Docker (service, database, mock world) with one command. It wipes memory:
+
+```bash
+./run_jobs.sh                  # offline judge; report in runs/jobs/summary.md
+./run_jobs.sh --judge llm      # needs OPENROUTER_API_KEY
+```
+
+This does not go through the local gateway, so call and token budgets are not enforced; use the
+commands above for that.
+
 ## Test page
 
 A local React page for calling the five endpoints: [frontend/README.md](frontend/README.md). It is not

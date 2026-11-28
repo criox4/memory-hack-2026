@@ -1,0 +1,9 @@
+# Local only, opt-in (not used by the evaluation): the MCP mock world as a container for /act jobs.
+# The service reaches it at http://world:8802, your machine at http://localhost:8802.
+services:
+  world:
+    image: python:3.12-slim
+    working_dir: /app
+    volumes: ["./world:/app/world:ro", "./data:/app/data:ro"]  # not the whole repo: .env stays out
+    command: python -m world.server --port 8802 --persona data/dev/persona_a --date 2026-11-10
+    ports: ["127.0.0.1:8802:8802"]
