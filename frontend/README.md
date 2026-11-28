@@ -10,6 +10,17 @@ python3 -m world.server --port 8802 --persona data/dev/persona_a --date 2026-11-
 cd frontend && npm install && npm run dev      # open the printed URL
 ```
 
+## What you can do
+
+- **Send:** replay the practice history up to any message (with a stop button), send a new chat
+  message, or edit raw message JSON.
+- **Ask** and **Act:** pick a practice question or job; the page replays (resetting if memory is
+  already past that point) and shows the result beside the reference. Jobs can first rewind the
+  mock world to the same moment (`WORLD_TARGET`, default `http://localhost:8802`).
+- Every response shows status, time, trace steps and the raw body, with a copy button.
+- The history count is kept by this browser; the service cannot report it. After a service
+  restart, use **Reset memory**.
+
 The dev server forwards `/api` to `http://localhost:8000`; set `API_TARGET` to change it. In the
 `/act` tab use `http://host.docker.internal:8802` when the service runs in Docker, or
 `http://localhost:8802` when it runs on your machine.

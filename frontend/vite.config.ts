@@ -18,6 +18,11 @@ export default defineConfig({
         target: process.env.API_TARGET ?? "http://localhost:8000",
         rewrite: (path) => path.replace(/^\/api/, ""),
       },
+      // only used to rewind the mock world before a practice job
+      "/world": {
+        target: process.env.WORLD_TARGET ?? "http://localhost:8802",
+        rewrite: (path) => path.replace(/^\/world/, ""),
+      },
     },
     fs: { allow: [".."] }, // the practice persona lives in ../data
   },

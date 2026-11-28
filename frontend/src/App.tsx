@@ -1,95 +1,108 @@
-import { useEffect, useState } from "react"
+import { RiMoonLine, RiSunLine } from "@remixicon/react"
+import { useEffect, useRef, useState, type KeyboardEvent } from "react"
 
-import actionsRaw from "../../data/dev/persona_a/actions.jsonl?raw"
-import questionsRaw from "../../data/dev/persona_a/questions.jsonl?raw"
-import streamRaw from "../../data/dev/persona_a/stream.jsonl?raw"
-import { call, type Reply } from "@/api"
-import { Badge } from "@/components/ui/badge"
+import { call, send, type Reply } from "@/api"
+import { History } from "@/components/history"
+import { Result } from "@/components/result"
+import { useTheme } from "@/components/theme-provider"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
+import {
+  countThrough,
+  JOBS,
+  QUESTIONS,
+  STREAM,
+  when,
+  type Message,
+} from "@/practice"
 
-type Message = { id: string; ts: string; type: string }
-type Question = { id: string; after: string; question: string; reference_answer: string }
-type Action = { id: string; after: string; request: string; expected_behavior: string }
-type Answer = { answer?: string; evidence?: { message_id: string; text: string }[]; trace?: unknown }
-type Acted = { reply?: string; trace?: unknown }
+type Answer = {
+  answer?: string
+  evidence?: { message_id: string; text: string }[]
+}
+type Acted = { reply?: string }
 
-const lines = <T,>(raw: string): T[] =>
-  raw.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l) as T)
-const STREAM = lines<Message>(streamRaw)
-const QUESTIONS = lines<Question>(questionsRaw)
-const ACTIONS = lines<Action>(actionsRaw)
 const pretty = (value: unknown) => JSON.stringify(value, null, 2)
+const WORLDS = {
+  Docker: "http://host.docker.internal:8802",
+  "This machine": "http://localhost:8802",
+}
+const SELECT =
+  "h-8 min-w-0 cursor-pointer rounded-lg border border-input bg-background px-2 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
 
-function Result({ reply }: { reply: Reply<unknown> | null }) {
-  if (!reply) return null
-  return (
-    <div className="flex flex-col gap-2">
-      <Badge variant={reply.ok ? "secondary" : "destructive"}>
-        {reply.status || "no response"} · {reply.ms} ms
-      </Badge>
-      <pre className="max-h-96 overflow-auto rounded-md bg-muted p-3 font-mono text-xs break-words whitespace-pre-wrap">
-        {typeof reply.body === "string" ? reply.body : pretty(reply.body)}
-      </pre>
-    </div>
-  )
+function stored(key: string, fallback: string) {
+  try {
+    return localStorage.getItem(key) ?? fallback
+  } catch {
+    return fallback
+  }
+}
+function store(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // private window: the setting just is not remembered
+  }
 }
 
-function Samples<T extends { id: string; after: string }>({
-  items,
-  label,
-  onPick,
-}: {
-  items: T[]
-  label: (item: T) => string
-  onPick: (item: T) => void
-}) {
-  return (
-    <details>
-      <summary className="cursor-pointer text-muted-foreground">Practice examples ({items.length})</summary>
-      <ul className="mt-2 flex max-h-56 flex-col gap-1 overflow-auto">
-        {items.map((item) => (
-          <li key={item.id}>
-            <Button variant="ghost" className="h-auto w-full justify-start text-left whitespace-normal" onClick={() => onPick(item)}>
-              <span className="font-mono text-xs text-muted-foreground">after {item.after}</span>
-              {label(item)}
-            </Button>
-          </li>
-        ))}
-      </ul>
-    </details>
-  )
+/** ⌘/Ctrl + Enter inside a text area. */
+function isSubmit(event: KeyboardEvent) {
+  const yes = event.key === "Enter" && (event.metaKey || event.ctrlKey)
+  if (yes) event.preventDefault()
+  return yes
 }
 
 export function App() {
+  const { theme, setTheme } = useTheme()
+  const dark =
+    theme === "dark" ||
+    (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches)
+
   const [healthy, setHealthy] = useState<boolean | null>(null)
   const [busy, setBusy] = useState("")
   const [armed, setArmed] = useState(false)
+  const [tab, setTab] = useState("message")
 
-  const [next, setNext] = useState(0)
-  const [draft, setDraft] = useState(() => pretty(STREAM[0]))
+  const [sent, setSent] = useState(() =>
+    Math.min(Number(stored("sent", "0")) || 0, STREAM.length)
+  )
+  const sentRef = useRef(sent)
+  const stop = useRef(false)
+
+  const [draft, setDraft] = useState(() =>
+    pretty(STREAM[Math.min(sent, STREAM.length - 1)])
+  )
   const [until, setUntil] = useState(STREAM[STREAM.length - 1].id)
-  const [sent, setSent] = useState<Reply<unknown> | null>(null)
+  const [chat, setChat] = useState("")
+  const [messaged, setMessaged] = useState<Reply | null>(null)
 
   const [question, setQuestion] = useState("")
-  const [expected, setExpected] = useState("")
+  const [questionId, setQuestionId] = useState("")
   const [answered, setAnswered] = useState<Reply<Answer> | null>(null)
 
   const [request, setRequest] = useState("")
-  const [behaviour, setBehaviour] = useState("")
-  const [world, setWorld] = useState("http://host.docker.internal:8802")
+  const [jobId, setJobId] = useState("")
+  const [world, setWorld] = useState(() => stored("world", WORLDS.Docker))
+  const [rewind, setRewind] = useState(() => stored("rewind", "yes") === "yes")
   const [acted, setActed] = useState<Reply<Acted> | null>(null)
+
+  const now = sent ? STREAM[sent - 1] : null
+  const example = QUESTIONS.find((q) => q.id === questionId)
+  const job = JOBS.find((j) => j.id === jobId)
 
   const checkHealth = () => call("/health").then((r) => setHealthy(r.ok))
   useEffect(() => {
-    call("/health").then((r) => setHealthy(r.ok))
+    const ping = () => call("/health").then((r) => setHealthy(r.ok))
+    ping()
+    const timer = setInterval(ping, 10_000)
+    return () => clearInterval(timer)
   }, [])
 
   async function run(name: string, task: () => Promise<void>) {
     setBusy(name)
+    stop.current = false
     try {
       await task()
     } finally {
@@ -97,21 +110,39 @@ export function App() {
     }
   }
 
-  const show = (index: number) => {
-    setNext(index)
-    if (STREAM[index]) setDraft(pretty(STREAM[index]))
+  function moveTo(count: number) {
+    sentRef.current = count
+    setSent(count)
+    store("sent", String(count))
+    if (STREAM[count]) setDraft(pretty(STREAM[count]))
   }
 
-  async function reset() {
-    if (!armed) return setArmed(true)
-    setArmed(false)
-    await run("reset", async () => {
-      const r = await call("/reset", {})
-      setSent(r)
-      setAnswered(null)
-      setActed(null)
-      if (r.ok) show(0)
-    })
+  async function wipe() {
+    const r = await call("/reset", {})
+    setMessaged(r)
+    setAnswered(null)
+    setActed(null)
+    if (r.ok) moveTo(0)
+    return r.ok
+  }
+
+  async function replayTo(count: number) {
+    while (sentRef.current < count) {
+      if (stop.current) return false
+      const message = STREAM[sentRef.current]
+      const r = await call("/message", { message })
+      setMessaged({ ...r, body: { sent: message.id, response: r.body } })
+      if (!r.ok) return false
+      moveTo(sentRef.current + 1)
+    }
+    return true
+  }
+
+  /** Bring memory to exactly the moment an example was written for. */
+  async function prepare(after: string) {
+    const target = countThrough(after)
+    if (sentRef.current > target && !(await wipe())) return false
+    return replayTo(target)
   }
 
   const sendDraft = () =>
@@ -120,142 +151,496 @@ export function App() {
       try {
         message = JSON.parse(draft)
       } catch (error) {
-        return setSent({ ok: false, status: 0, ms: 0, body: `Not valid JSON: ${error}` })
+        return setMessaged({
+          ok: false,
+          status: 0,
+          ms: 0,
+          body: `This is not valid JSON: ${error}`,
+        })
       }
       const r = await call("/message", { message })
-      setSent(r)
-      const index = STREAM.findIndex((m) => m.id === message.id)
-      if (r.ok && index >= 0) show(index + 1)
+      setMessaged(r)
+      if (r.ok && message.id === STREAM[sentRef.current]?.id)
+        moveTo(sentRef.current + 1)
     })
 
-  const replay = () =>
-    run("replay", async () => {
-      const end = STREAM.findIndex((m) => m.id === until.trim())
-      if (end < next) {
-        return setSent({ ok: false, status: 0, ms: 0, body: `Pick a practice message id from ${STREAM[next]?.id ?? "(none left)"} onwards.` })
+  const sendChat = () => {
+    if (busy || !chat.trim()) return
+    run("chat", async () => {
+      const base = now ? new Date(now.ts).getTime() + 60_000 : Date.now()
+      const ts =
+        new Date(base + 5.5 * 3_600_000).toISOString().slice(0, 19) + "+05:30"
+      const message = {
+        id: `c${Date.now()}`,
+        ts,
+        type: "chat",
+        turns: [{ role: "user", content: chat }],
       }
-      for (let i = next; i <= end; i++) {
-        const r = await call("/message", { message: STREAM[i] })
-        setSent({ ...r, body: { sent: STREAM[i].id, response: r.body } })
-        if (!r.ok) return
-        show(i + 1)
-      }
+      const r = await call("/message", { message })
+      setMessaged({ ...r, body: { sent: message, response: r.body } })
+      if (r.ok) setChat("")
     })
+  }
+
+  const ask = () => {
+    if (busy || !question.trim()) return
+    run("answer", async () => {
+      setAnswered(null)
+      if (example && !(await prepare(example.after))) return
+      setAnswered(await call<Answer>("/answer", { question }))
+    })
+  }
+
+  const act = () => {
+    if (busy || !request.trim()) return
+    run("act", async () => {
+      setActed(null)
+      if (job) {
+        if (!(await prepare(job.after))) return
+        if (rewind) {
+          const ts = STREAM[countThrough(job.after) - 1].ts
+          const r = await send("/world/admin/load", {
+            persona_dir: "data/dev/persona_a",
+            date: ts.slice(0, 10),
+            clock: ts,
+            until: ts,
+          })
+          if (!r.ok) {
+            return setActed({
+              ...r,
+              body: {
+                reply:
+                  "The mock world could not be rewound, so the job did not run.",
+                ...(r.body as object),
+              },
+            })
+          }
+        }
+      }
+      const base = world.replace(/\/+$/, "")
+      setActed(
+        await call<Acted>("/act", {
+          request,
+          mcp_url: `${base}/mcp`,
+          tools_url: `${base}/tools`,
+        })
+      )
+    })
+  }
+
+  const setup = (after: string, verb: string) => {
+    const target = countThrough(after)
+    if (sent === target) return verb
+    return sent < target
+      ? `Replay to ${after}, then ${verb.toLowerCase()}`
+      : `Reset, replay to ${after}, then ${verb.toLowerCase()}`
+  }
+
+  const replaying =
+    ["replay", "answer", "act"].includes(busy) && sent < STREAM.length
 
   return (
-    <main className="mx-auto flex max-w-3xl flex-col gap-4 p-4 text-sm">
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-lg font-medium">Memory service tester</h1>
-        <div className="flex items-center gap-2">
-          <Badge variant={healthy ? "secondary" : "destructive"}>
-            {healthy === null ? "checking" : healthy ? "service up" : "service down"}
-          </Badge>
-          <Button variant="outline" onClick={checkHealth}>GET /health</Button>
-          <Button variant="destructive" disabled={!!busy} onClick={reset} onBlur={() => setArmed(false)}>
-            {armed ? "Click again to wipe memory" : "POST /reset"}
-          </Button>
+    <div className="min-h-svh text-sm">
+      <header className="sticky top-0 z-10 border-b bg-background">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
+          <h1 className="font-heading text-lg font-semibold tracking-tight">
+            Memory service tester
+          </h1>
+          <button
+            type="button"
+            onClick={checkHealth}
+            title="Check /health now"
+            className="flex cursor-pointer items-center gap-2 rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            <span
+              className={`size-2 rounded-full ${healthy ? "bg-primary" : healthy === false ? "bg-destructive" : "bg-muted-foreground"}`}
+            />
+            {healthy === null
+              ? "Checking"
+              : healthy
+                ? "Service up"
+                : "Service down"}
+          </button>
+          <p className="text-muted-foreground tabular-nums">
+            {now
+              ? `Now: ${when(now.ts)} IST, after ${now.id}`
+              : "Memory: nothing sent from this page"}
+          </p>
+          <div className="ml-auto flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label={dark ? "Use light theme" : "Use dark theme"}
+              onClick={() => setTheme(dark ? "light" : "dark")}
+            >
+              {dark ? <RiSunLine /> : <RiMoonLine />}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={!!busy}
+              onBlur={() => setArmed(false)}
+              onClick={() => {
+                if (!armed) return setArmed(true)
+                setArmed(false)
+                run("reset", async () => void (await wipe()))
+              }}
+            >
+              {armed ? "Click again to wipe memory" : "Reset memory"}
+            </Button>
+          </div>
         </div>
+        {healthy === false && (
+          <p
+            role="alert"
+            className="border-t bg-destructive/10 px-4 py-2 text-center text-destructive"
+          >
+            No answer from the service. Start it with: docker compose -f
+            docker-compose.yml -f compose.extra.yml up -d
+          </p>
+        )}
       </header>
 
-      <Tabs defaultValue="message">
-        <TabsList>
-          <TabsTrigger value="message">/message</TabsTrigger>
-          <TabsTrigger value="answer">/answer</TabsTrigger>
-          <TabsTrigger value="act">/act</TabsTrigger>
-        </TabsList>
+      <main className="mx-auto grid max-w-6xl gap-8 px-4 py-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+        <Tabs
+          value={tab}
+          onValueChange={(value) => setTab(String(value))}
+          className="min-w-0 gap-5"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <TabsList>
+              <TabsTrigger value="message" className="px-3">
+                Send
+              </TabsTrigger>
+              <TabsTrigger value="answer" className="px-3">
+                Ask
+              </TabsTrigger>
+              <TabsTrigger value="act" className="px-3">
+                Act
+              </TabsTrigger>
+            </TabsList>
+            <code className="font-mono text-xs text-muted-foreground">
+              POST /{tab}
+            </code>
+            {replaying && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="ml-auto"
+                onClick={() => (stop.current = true)}
+              >
+                Stop after this message
+              </Button>
+            )}
+          </div>
+          {replaying && (
+            <progress
+              className="h-1 w-full"
+              value={sent}
+              max={STREAM.length}
+              aria-label="Practice messages sent"
+            />
+          )}
 
-        <TabsContent value="message">
-          <Card>
-            <CardHeader>
-              <CardTitle>Send history</CardTitle>
-              <CardDescription>
-                Messages arrive one at a time, in time order. {next} of {STREAM.length} practice messages sent from this page.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-3">
-              <label htmlFor="draft">Message JSON (editable)</label>
-              <Textarea id="draft" className="h-56 font-mono text-xs" value={draft} onChange={(e) => setDraft(e.target.value)} />
+          <TabsContent value="message" className="flex flex-col gap-6">
+            <section className="flex flex-col gap-3">
+              <h2 className="font-heading text-base font-semibold">
+                Replay the practice history
+              </h2>
               <div className="flex flex-wrap items-center gap-2">
-                <Button disabled={!!busy} onClick={sendDraft}>{busy === "send" ? "Sending…" : "Send this message"}</Button>
-                <label htmlFor="until" className="ml-auto">Replay practice up to</label>
-                <Input id="until" className="w-20" value={until} onChange={(e) => setUntil(e.target.value)} />
-                <Button variant="outline" disabled={!!busy} onClick={replay}>{busy === "replay" ? "Replaying…" : "Replay"}</Button>
+                <label htmlFor="until">Up to</label>
+                <select
+                  id="until"
+                  className={`${SELECT} font-mono`}
+                  value={until}
+                  onChange={(e) => setUntil(e.target.value)}
+                >
+                  {STREAM.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.id}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  disabled={!!busy || countThrough(until) <= sent}
+                  onClick={() =>
+                    run(
+                      "replay",
+                      async () => void (await replayTo(countThrough(until)))
+                    )
+                  }
+                >
+                  {busy === "replay" ? "Replaying…" : "Replay"}
+                </Button>
+                <span className="text-muted-foreground">
+                  {countThrough(until) <= sent
+                    ? "Already sent. Reset to replay again."
+                    : `${countThrough(until) - sent} messages, with live model calls`}
+                </span>
               </div>
-              <Result reply={sent} />
-            </CardContent>
-          </Card>
-        </TabsContent>
+            </section>
+            <section className="flex flex-col gap-3">
+              <h2 className="font-heading text-base font-semibold">
+                Say something new
+              </h2>
+              <Textarea
+                aria-label="Chat message"
+                placeholder="My locker number is 311 now."
+                value={chat}
+                onChange={(e) => setChat(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isSubmit(e)) sendChat()
+                }}
+              />
+              <div className="flex items-center gap-3">
+                <Button disabled={!!busy || !chat.trim()} onClick={sendChat}>
+                  {busy === "chat" ? "Sending…" : "Send chat"}
+                </Button>
+                <span className="text-muted-foreground">
+                  Stamped one minute after “now”. ⌘/Ctrl + Enter sends.
+                </span>
+              </div>
+            </section>
+            <details>
+              <summary className="cursor-pointer font-heading text-base font-semibold">
+                Edit raw message JSON
+              </summary>
+              <div className="mt-3 flex flex-col items-start gap-3">
+                <Textarea
+                  aria-label="Message JSON"
+                  spellCheck={false}
+                  className="h-64 font-mono text-xs"
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (isSubmit(e)) sendDraft()
+                  }}
+                />
+                <Button variant="outline" disabled={!!busy} onClick={sendDraft}>
+                  {busy === "send" ? "Sending…" : "Send this JSON"}
+                </Button>
+              </div>
+            </details>
+            <Result reply={messaged} />
+          </TabsContent>
 
-        <TabsContent value="answer">
-          <Card>
-            <CardHeader>
-              <CardTitle>Ask a question</CardTitle>
-              <CardDescription>“Now” is the time of the latest message sent.</CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-3">
-              <form
-                className="flex gap-2"
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  run("answer", async () => setAnswered(await call<Answer>("/answer", { question })))
+          <TabsContent value="answer" className="flex flex-col gap-4">
+            <label className="flex flex-col gap-1.5">
+              Practice question
+              <select
+                className={`${SELECT} w-full`}
+                value={questionId}
+                onChange={(e) => {
+                  setQuestionId(e.target.value)
+                  setQuestion(
+                    QUESTIONS.find((q) => q.id === e.target.value)?.question ??
+                      ""
+                  )
+                  setAnswered(null)
                 }}
               >
-                <Input aria-label="Question" placeholder="When is my dentist appointment?" value={question}
-                  onChange={(e) => { setQuestion(e.target.value); setExpected("") }} />
-                <Button type="submit" disabled={!!busy || !question.trim()}>{busy === "answer" ? "Asking…" : "Ask"}</Button>
-              </form>
-              <Samples items={QUESTIONS} label={(q) => q.question}
-                onPick={(q) => { setQuestion(q.question); setExpected(`After ${q.after}: ${q.reference_answer}`) }} />
-              {expected && <p className="text-muted-foreground">Reference. {expected}</p>}
-              {answered?.ok && (
-                <div className="flex flex-col gap-2">
-                  <p className="text-base">{answered.body.answer}</p>
-                  <ul className="flex flex-col gap-1">
-                    {answered.body.evidence?.map((e, i) => (
-                      <li key={i} className="rounded-md border p-2">
-                        <span className="font-mono text-xs text-muted-foreground">{e.message_id}</span> {e.text}
+                <option value="">None: ask about what is in memory now</option>
+                {QUESTIONS.map((q) => (
+                  <option key={q.id} value={q.id}>
+                    after {q.after} · {q.question}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <form
+              className="flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault()
+                ask()
+              }}
+            >
+              <Input
+                aria-label="Question"
+                placeholder="When is my dentist appointment?"
+                value={question}
+                onChange={(e) => {
+                  setQuestion(e.target.value)
+                  setQuestionId("")
+                }}
+              />
+              <Button type="submit" disabled={!!busy || !question.trim()}>
+                {busy === "answer"
+                  ? "Working…"
+                  : example
+                    ? setup(example.after, "Ask")
+                    : "Ask"}
+              </Button>
+            </form>
+            {(answered || example) && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <section className="flex flex-col gap-1">
+                  <h2 className="font-medium">Answer</h2>
+                  <p className="text-base text-pretty">
+                    {answered?.ok ? (
+                      answered.body.answer
+                    ) : (
+                      <span className="text-muted-foreground">
+                        Not asked yet.
+                      </span>
+                    )}
+                  </p>
+                </section>
+                {example && (
+                  <section className="flex flex-col gap-1">
+                    <h2 className="font-medium">Reference answer</h2>
+                    <p className="text-base text-pretty text-muted-foreground">
+                      {example.reference_answer}
+                    </p>
+                  </section>
+                )}
+              </div>
+            )}
+            {answered?.ok && (
+              <section className="flex flex-col gap-2">
+                <h2 className="font-medium">Evidence</h2>
+                {answered.body.evidence?.length ? (
+                  <ul className="divide-y rounded-lg border">
+                    {answered.body.evidence.map((e, i) => (
+                      <li key={i} className="flex gap-3 px-3 py-2">
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {e.message_id}
+                        </span>
+                        <span className="min-w-0 break-words">{e.text}</span>
                       </li>
                     ))}
                   </ul>
-                </div>
-              )}
-              <Result reply={answered} />
-            </CardContent>
-          </Card>
-        </TabsContent>
+                ) : (
+                  <p className="text-muted-foreground">
+                    The service returned no evidence.
+                  </p>
+                )}
+              </section>
+            )}
+            <Result reply={answered} />
+          </TabsContent>
 
-        <TabsContent value="act">
-          <Card>
-            <CardHeader>
-              <CardTitle>Run a job</CardTitle>
-              <CardDescription>
-                Needs the mock world: python3 -m world.server --port 8802 --persona data/dev/persona_a --date 2026-11-10
-                (use the date of the latest message). This changes that world.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-3">
-              <label htmlFor="world">Mock world URL, as the service reaches it</label>
-              <Input id="world" value={world} onChange={(e) => setWorld(e.target.value)} />
-              <label htmlFor="request">Request</label>
-              <Textarea id="request" placeholder="Remind me on Thursday morning to buy Priya's gift." value={request}
-                onChange={(e) => { setRequest(e.target.value); setBehaviour("") }} />
-              <Button className="self-start" disabled={!!busy || !request.trim()}
-                onClick={() => run("act", async () => {
-                  const base = world.replace(/\/+$/, "")
-                  setActed(await call<Acted>("/act", { request, mcp_url: `${base}/mcp`, tools_url: `${base}/tools` }))
-                })}>
-                {busy === "act" ? "Working… (up to 90 s)" : "Run"}
-              </Button>
-              <Samples items={ACTIONS} label={(a) => a.request}
-                onPick={(a) => { setRequest(a.request); setBehaviour(`After ${a.after}: ${a.expected_behavior}`) }} />
-              {behaviour && <p className="text-muted-foreground">Expected. {behaviour}</p>}
-              {acted?.ok && <p className="text-base whitespace-pre-wrap">{acted.body.reply}</p>}
-              <Result reply={acted} />
-            </CardContent>
-          </Card>
-        </TabsContent>
-      </Tabs>
-    </main>
+          <TabsContent value="act" className="flex flex-col gap-4">
+            <label className="flex flex-col gap-1.5">
+              Practice job
+              <select
+                className={`${SELECT} w-full`}
+                value={jobId}
+                onChange={(e) => {
+                  setJobId(e.target.value)
+                  setRequest(
+                    JOBS.find((j) => j.id === e.target.value)?.request ?? ""
+                  )
+                  setActed(null)
+                }}
+              >
+                <option value="">None: run my own request</option>
+                {JOBS.map((j) => (
+                  <option key={j.id} value={j.id}>
+                    after {j.after} · {j.request}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <Textarea
+              aria-label="Request"
+              placeholder="Remind me on Thursday morning to buy Priya's gift."
+              value={request}
+              onChange={(e) => {
+                setRequest(e.target.value)
+                setJobId("")
+              }}
+              onKeyDown={(e) => {
+                if (isSubmit(e)) act()
+              }}
+            />
+            <fieldset className="flex flex-col gap-2">
+              <legend className="mb-1.5 font-medium">
+                Mock world, as the service reaches it
+              </legend>
+              <div className="flex flex-wrap gap-2">
+                {Object.entries(WORLDS).map(([label, url]) => (
+                  <Button
+                    key={label}
+                    variant={world === url ? "secondary" : "outline"}
+                    size="sm"
+                    aria-pressed={world === url}
+                    onClick={() => {
+                      setWorld(url)
+                      store("world", url)
+                    }}
+                  >
+                    {label}
+                  </Button>
+                ))}
+                <Input
+                  aria-label="Mock world URL"
+                  className="min-w-48 flex-1 font-mono text-xs"
+                  value={world}
+                  onChange={(e) => {
+                    setWorld(e.target.value)
+                    store("world", e.target.value)
+                  }}
+                />
+              </div>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  className="size-4 accent-primary"
+                  checked={rewind}
+                  onChange={(e) => {
+                    setRewind(e.target.checked)
+                    store("rewind", e.target.checked ? "yes" : "no")
+                  }}
+                />
+                For practice jobs, rewind the world to that moment first
+                (discards earlier changes)
+              </label>
+            </fieldset>
+            <Button
+              className="self-start"
+              disabled={!!busy || !request.trim()}
+              onClick={act}
+            >
+              {busy === "act"
+                ? "Working… (up to 90 s)"
+                : job
+                  ? setup(job.after, "Run")
+                  : "Run"}
+            </Button>
+            {(acted || job) && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <section className="flex flex-col gap-1">
+                  <h2 className="font-medium">Reply</h2>
+                  <p className="whitespace-pre-wrap">
+                    {acted?.body?.reply ?? (
+                      <span className="text-muted-foreground">
+                        Not run yet.
+                      </span>
+                    )}
+                  </p>
+                </section>
+                {job && (
+                  <section className="flex flex-col gap-1">
+                    <h2 className="font-medium">Expected behaviour</h2>
+                    <p className="text-muted-foreground">
+                      {job.expected_behavior}
+                    </p>
+                  </section>
+                )}
+              </div>
+            )}
+            <Result reply={acted} />
+          </TabsContent>
+        </Tabs>
+
+        <History
+          sent={sent}
+          onPick={(message) => {
+            setDraft(pretty(message))
+            setTab("message")
+          }}
+        />
+      </main>
+    </div>
   )
 }
 

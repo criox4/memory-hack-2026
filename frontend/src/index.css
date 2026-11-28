@@ -132,3 +132,13 @@
     @apply font-mono;
     }
 }
+/* browser surfaces, from the theme's own tokens */
+::selection { background: color-mix(in oklch, var(--primary) 35%, transparent); }
+input, textarea { caret-color: var(--primary); }
+* { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+progress { appearance: none; border-radius: 999px; overflow: hidden; background: var(--muted); }
+progress::-webkit-progress-bar { background: var(--muted); }
+progress::-webkit-progress-value { background: var(--primary); }
+progress::-moz-progress-bar { background: var(--primary); }
+select { color-scheme: light; }
+.dark select, .dark input[type="checkbox"] { color-scheme: dark; }
