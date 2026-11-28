@@ -84,6 +84,8 @@ def chat(budget: Budget, messages: list, tools: list | None = None, max_tokens: 
         model = model.bind(response_format={"type": "json_object"})
     try:
         return model.invoke(messages)
+    except openai.LengthFinishReasonError as e:  # cut off at max_tokens: hand back the partial text (json-repair)
+        return AIMessage(content=e.completion.choices[0].message.content or "")
     except openai.APITimeoutError as e:
         raise LLMError("timeout") from e
     except openai.APIStatusError as e:
