@@ -1,4 +1,4 @@
-"""The one path from the agent to the mock world (TRD D15).
+"""The one path from the agent to the mock world, over MCP Streamable HTTP (TRD D15).
 
 Offered tools only, Pydantic argument checks, per-parameter date formats in IST,
 guards before every write, result clipping, trace.
@@ -83,17 +83,40 @@ def format_dates(name: str, args: dict, now) -> dict:
 
 
 class Gateway:
-    def __init__(self, tools_url: str, offered_write_names: set[str]):
-        self.url = tools_url.rstrip("/")
-        self.http = httpx.Client(timeout=5)
+    def __init__(self, mcp_url: str, offered_write_names: set[str]):
+        self.url = mcp_url
+        self.http = httpx.Client(timeout=5, headers={"Accept": "application/json, text/event-stream"})
         self.trace: list[dict] = []
-        r = self.http.get(self.url, params={"apps": APPS})
-        r.raise_for_status()
-        body = r.json()
-        self.clock = body.get("clock")
-        every = {t["function"]["name"]: t for t in body["tools"]}
+        self._id = 0
+        hello = self._send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                          "clientInfo": {"name": "memory-agent", "version": "1"}})["result"]
+        # the world's clock, used only when memory has no "now" yet
+        found = re.search(r"\d{4}-\d\d-\d\dT[\d:]+(?:[+-]\d\d:\d\d|Z)", hello.get("instructions", ""))
+        self.clock = found.group() if found else None
+        self._send("notifications/initialized", notify=True)
+        listed = self._send("tools/list", {"apps": APPS})["result"]["tools"]
+        every = {t["name"]: {"type": "function", "function": {
+            "name": t["name"], "description": t.get("description", ""), "parameters": t["inputSchema"]}}
+            for t in listed}
         self.offered = {n: t for n, t in every.items() if n not in WRITE_NAMES or n in offered_write_names}
         self.models = {n: self._model(n, t["function"]["parameters"]) for n, t in every.items()}
+
+    def _send(self, method: str, params: dict | None = None, notify: bool = False) -> dict:
+        """One JSON-RPC message. The server may answer with plain JSON or an event stream."""
+        message = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+        if not notify:
+            self._id += 1
+            message["id"] = self._id
+        r = self.http.post(self.url, json=message)
+        r.raise_for_status()
+        if "mcp-session-id" in r.headers:
+            self.http.headers["Mcp-Session-Id"] = r.headers["mcp-session-id"]
+        if notify:
+            return {}
+        if r.headers.get("content-type", "").startswith("text/event-stream"):
+            events = [json.loads(line[5:]) for line in r.text.splitlines() if line.startswith("data:")]
+            return next((e for e in events if e.get("id") == message["id"]), {})
+        return r.json()
 
     @staticmethod
     def _model(name: str, schema: dict):
@@ -113,12 +136,19 @@ class Gateway:
         """(ok, result or error text). ok is None when a request may or may not have arrived."""
         for attempt in (1, 2):
             try:
-                r = self.http.post(f"{self.url}/{name}", json=args)
-                if r.status_code < 500:
-                    body = r.json()
-                    return (True, body["result"]) if "result" in body else (False, str(body.get("error")))
-                error = f"HTTP {r.status_code}"
-            except (httpx.HTTPError, ValueError) as e:
+                body = self._send("tools/call", {"name": name, "arguments": args})
+                if "error" in body:
+                    return False, str(body["error"].get("message"))
+                result = body["result"]
+                text = result["content"][0]["text"]
+                if result.get("isError"):
+                    return False, text.removeprefix("Error: ")
+                return True, json.loads(text)
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code < 500:
+                    return False, f"HTTP {e.response.status_code}"
+                error = f"HTTP {e.response.status_code}"
+            except (httpx.HTTPError, ValueError, KeyError, IndexError) as e:
                 error = type(e).__name__
             if not retry or attempt == 2:
                 return None, error

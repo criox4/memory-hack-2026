@@ -188,7 +188,7 @@ def act(session_factory, request: str, world: dict, budget: llm.Budget) -> dict:
         s, now = None, None
     try:
         try:
-            gw = Gateway(world["tools_url"], offered_writes(request) if s is not None else set())
+            gw = Gateway(world["mcp_url"], offered_writes(request) if s is not None else set())
         except Exception as e:
             log.error("world unreachable: %s", type(e).__name__)
             return {"reply": "I couldn't reach your apps, so I changed nothing.", "trace": []}

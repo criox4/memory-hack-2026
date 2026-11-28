@@ -206,7 +206,8 @@ def test_no_key_or_database_means_no_writes(monkeypatch):
 def test_gateway_arguments_and_tools(monkeypatch):
     assert offered_writes("Remind me to call mom") >= {"reminders_create"}
     assert "calendar_cancel_event" not in offered_writes("Remind me to call mom")
-    gw = Gateway(WORLD["tools_url"], set())
+    gw = Gateway(WORLD["mcp_url"], set())
+    assert gw.clock and gw.post("contacts_lookup", {"query": "kavya"}, retry=False)[0] is True
     assert "slack_send_message" not in gw.offered and "calendar_list_events" in gw.offered
     out, _, writes = run(
         monkeypatch, "Remind me to buy milk on Thursday morning.",
